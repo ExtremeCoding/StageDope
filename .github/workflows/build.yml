@@ -1,0 +1,157 @@
+# Builds StageDope (iPhone app + embedded Apple Watch app), signs it and uploads to TestFlight.
+# Run it from the Actions tab -> "Build" -> Run workflow. Pushes to main also build (no upload).
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions), same values as VisionClaw:
+#   IOS_DIST_CERT_P12_BASE64   base64 of your Apple Distribution certificate .p12
+#   IOS_DIST_CERT_PASSWORD     password of that .p12
+#   ASC_KEY_ID, ASC_ISSUER_ID, ASC_API_KEY_P8 (full text of AuthKey_XXXX.p8; Admin or App Manager role)
+#
+# Bundle IDs and App Store profiles are created through the API on every run,
+# so nothing needs setting up in the developer portal by hand.
+
+name: Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_testflight:
+        description: Upload to TestFlight
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      IOS_BUNDLE: com.wscanaday.stagedope
+      WATCH_BUNDLE: com.wscanaday.stagedope.watchkitapp
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select latest stable Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          brew install xcodegen >/dev/null
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Install signing certificate
+        env:
+          P12_BASE64: ${{ secrets.IOS_DIST_CERT_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_DIST_CERT_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [ -n "$P12_BASE64" ] && [ -n "$P12_PASSWORD" ] || { echo "::error::Certificate secrets are empty"; exit 1; }
+          KEYCHAIN="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 24)"
+          echo "$P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          SERIAL=$(openssl pkcs12 -in "$RUNNER_TEMP/cert.p12" -nokeys -passin "pass:$P12_PASSWORD" \
+                   | openssl x509 -noout -serial | cut -d= -f2)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security find-identity -v -p codesigning "$KEYCHAIN"
+          echo "KEYCHAIN=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "CERT_SERIAL=$SERIAL" >> "$GITHUB_ENV"
+
+      - name: Register bundle IDs and create App Store profiles
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "pyjwt[crypto]"
+          "$RUNNER_TEMP/venv/bin/python" .github/scripts/ci_signing.py "$CERT_SERIAL" \
+            "$IOS_BUNDLE=IOS_PROFILE" "$WATCH_BUNDLE=WATCH_PROFILE"
+
+      - name: Archive
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/StageDope.xcarchive"
+          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          xcodebuild -project StageDope.xcodeproj -scheme StageDope \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$ARCHIVE" \
+            STAGEDOPE_IOS_PROFILE="$IOS_PROFILE" \
+            STAGEDOPE_WATCH_PROFILE="$WATCH_PROFILE" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}.${{ github.run_attempt }}" \
+            OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" \
+            archive 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|\*\* ARCHIVE" || true
+          if ! grep -q '\*\* ARCHIVE SUCCEEDED \*\*' "$RUNNER_TEMP/archive.log"; then
+            echo "::error::Archive failed. Errors:"
+            grep -E "error:" "$RUNNER_TEMP/archive.log" | sort -u | head -60 || true
+            echo "--- last 60 lines ---"
+            tail -60 "$RUNNER_TEMP/archive.log"
+            exit 1
+          fi
+
+      - name: Export .ipa
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>teamID</key><string>B4XN76BG3X</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>signingCertificate</key><string>Apple Distribution</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${IOS_BUNDLE}</key><string>${IOS_PROFILE_UUID}</string>
+              <key>${WATCH_BUNDLE}</key><string>${WATCH_PROFILE_UUID}</string>
+            </dict>
+            <key>uploadSymbols</key><true/>
+            <key>destination</key><string>export</string>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive -archivePath "$ARCHIVE" \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist" \
+            -exportPath "$RUNNER_TEMP/export"
+          IPA=$(ls "$RUNNER_TEMP"/export/*.ipa | head -1)
+          echo "IPA=$IPA" >> "$GITHUB_ENV"
+          ls -lh "$RUNNER_TEMP/export"
+
+      - name: Upload to TestFlight
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_to_testflight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          printf '%s\n' "$ASC_API_KEY_P8" > "$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          if ! xcrun altool --upload-app -f "$IPA" -t ios --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"; then
+            echo "::error::Upload failed. If it says no app was found, create the app record first: App Store Connect -> Apps -> + -> New App, bundle ID ${IOS_BUNDLE}."
+            exit 1
+          fi
+          echo "Uploaded. It appears in TestFlight after processing (usually 5-30 min)."
+
+      - name: Clean up
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -rf "$HOME/.appstoreconnect/private_keys" "$HOME/Library/MobileDevice/Provisioning Profiles"/*.mobileprovision
