@@ -40,6 +40,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.wscanaday.stagedope
         TARGETED_DEVICE_FAMILY: "1"
         PROVISIONING_PROFILE_SPECIFIER: $(STAGEDOPE_IOS_PROFILE)
+        CODE_SIGN_IDENTITY: "Apple Distribution"
+        CODE_SIGN_STYLE: Manual
   StageDopeWatch:
     type: application
     platform: watchOS
@@ -62,6 +64,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "4"
         SKIP_INSTALL: YES
         PROVISIONING_PROFILE_SPECIFIER: $(STAGEDOPE_WATCH_PROFILE)
+        CODE_SIGN_IDENTITY: "Apple Distribution"
+        CODE_SIGN_STYLE: Manual
 schemes:
   StageDope:
     build:

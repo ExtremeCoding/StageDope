@@ -94,6 +94,7 @@ jobs:
             -archivePath "$ARCHIVE" \
             STAGEDOPE_IOS_PROFILE="$IOS_PROFILE" \
             STAGEDOPE_WATCH_PROFILE="$WATCH_PROFILE" \
+            CODE_SIGN_IDENTITY="Apple Distribution" CODE_SIGN_STYLE=Manual \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}.${{ github.run_attempt }}" \
             OTHER_CODE_SIGN_FLAGS="--keychain $KEYCHAIN" \
             archive 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|\*\* ARCHIVE" || true
