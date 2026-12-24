@@ -78,6 +78,8 @@ final class EnvironmentManager: NSObject, ObservableObject {
     private var started = false
     private var lastLocation: CLLocation?
     private var refreshTask: Task<Void, Never>?
+    private var locateTimeout: Task<Void, Never>?
+    private var locating = false
 
     private override init() {
         let d = UserDefaults.standard
@@ -163,27 +165,56 @@ final class EnvironmentManager: NSObject, ObservableObject {
         }
 
         location.delegate = self
-        location.desiredAccuracy = kCLLocationAccuracyKilometer
+        location.desiredAccuracy = kCLLocationAccuracyHundredMeters
         if location.authorizationStatus == .notDetermined {
             location.requestWhenInUseAuthorization()
         } else {
-            location.requestLocation()
+            locate()
         }
 
         refreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 15 * 60 * 1_000_000_000)
-                self?.location.requestLocation()
+                self?.locate()
             }
         }
     }
 
     func refreshWeatherIfStale() {
         if let t = weatherUpdated, Date().timeIntervalSince(t) < 10 * 60 { return }
-        location.requestLocation()
+        locate()
     }
 
-    func refreshNow() { location.requestLocation() }
+    func refreshNow() { locate() }
+
+    /// Weather only needs a rough position: use the last known one right away (if recent),
+    /// then keep location running until a real fix comes in. A one-shot request gives up
+    /// when the GPS isn't ready yet, which is what "No location fix" was.
+    private func locate() {
+        switch location.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways: break
+        case .denied, .restricted:
+            lastError = "Location off: allow it in Settings › Privacy › Location"
+            return
+        default:
+            location.requestWhenInUseAuthorization()
+            return
+        }
+        if let cached = location.location, Date().timeIntervalSince(cached.timestamp) < 3 * 3600,
+           weatherUpdated == nil {
+            Task { await fetchWeather(cached) }
+        }
+        locating = true
+        location.startUpdatingLocation()
+        locateTimeout?.cancel()
+        locateTimeout = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 90 * 1_000_000_000)
+            guard let self, !Task.isCancelled, self.locating else { return }
+            self.location.stopUpdatingLocation()
+            self.locating = false
+            if self.weatherUpdated == nil { self.lastError = "No location fix yet (try outside, or near your iPhone)" }
+        }
+    }
 
     private func fetchWeather(_ loc: CLLocation) async {
         var c = URLComponents(string: "https://api.open-meteo.com/v1/forecast")!
@@ -231,16 +262,21 @@ extension EnvironmentManager: CLLocationManagerDelegate {
     nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         Task { @MainActor in
             switch manager.authorizationStatus {
-            case .authorizedWhenInUse, .authorizedAlways: manager.requestLocation()
-            case .denied, .restricted: self.lastError = "Location off: temp/humidity manual"
+            case .authorizedWhenInUse, .authorizedAlways: self.locate()
+            case .denied, .restricted: self.lastError = "Location off: allow it in Settings › Privacy › Location"
             default: break
             }
         }
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let loc = locations.last else { return }
+        guard let loc = locations.last(where: { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy < 5000 })
+        else { return }
         Task { @MainActor in
+            guard self.locating else { return }
+            self.locating = false
+            self.locateTimeout?.cancel()
+            manager.stopUpdatingLocation()
             self.lastLocation = loc
             if !CMAltimeter.isAbsoluteAltitudeAvailable(), loc.verticalAccuracy > 0 {
                 self.auto[.altitude] = loc.altitude * 3.28084
@@ -250,6 +286,11 @@ extension EnvironmentManager: CLLocationManagerDelegate {
     }
 
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor in self.lastError = "No location fix" }
+        // "Location unknown" just means no fix yet; updates keep running.
+        if (error as? CLError)?.code == .locationUnknown { return }
+        let denied = (error as? CLError)?.code == .denied
+        Task { @MainActor in
+            self.lastError = denied ? "Location off: allow it in Settings › Privacy › Location" : "Location error"
+        }
     }
 }

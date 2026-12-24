@@ -106,6 +106,8 @@ struct LiveFireLayout: View {
 /// Free calculator: the Digital Crown sets the distance.
 struct LiveDopePage: View {
     let match: Match
+    /// True while this page is the one on screen, so it only takes the crown then.
+    var isActive = true
     @ObservedObject var env = EnvironmentManager.shared
     @AppStorage("live.distance") private var distance: Double = 500
     @State private var editingWind = false
@@ -117,9 +119,7 @@ struct LiveDopePage: View {
         LiveFireLayout(match: match, distance: distance, dope: dope,
                        badgeTop: "⟲", badgeBottom: "crown",
                        onWindTap: { editingWind = true })
-            .focusable()
-            .digitalCrownRotation($distance, from: 25, through: 2500, by: 25,
-                                  sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+            .crownSteps($distance, in: 25...2500, step: 25, enabled: isActive && !editingWind)
             .sheet(isPresented: $editingWind) {
                 WindEditor(key: EnvironmentManager.liveWindKey, original: WindCall(speed: 0, clock: 3),
                            unit: match.units.wind)
@@ -186,9 +186,7 @@ struct WindEditor: View {
                 Text(Fmt.trim(speed)).font(Theme.mono(36, weight: .bold))
                 Text(unit.rawValue).font(.system(size: 13)).foregroundStyle(Theme.label)
             }
-            .focusable()
-            .digitalCrownRotation($speed, from: 0, through: 60, by: 0.5,
-                                  sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
+            .crownSteps($speed, in: 0...60, step: 0.5)
             HStack(spacing: 8) {
                 Button("Reset") {
                     env.clearWind(for: key)
@@ -402,10 +400,7 @@ struct FieldEditor: View {
             Text(field.format(auto ? env.value(field) : value))
                 .font(Theme.mono(26, weight: .bold))
                 .foregroundStyle(auto ? Theme.label : .white)
-                .focusable(!auto)
-                .digitalCrownRotation($value, from: field.range.lowerBound, through: field.range.upperBound,
-                                      by: field.step, sensitivity: .low, isContinuous: false,
-                                      isHapticFeedbackEnabled: true)
+                .crownSteps($value, in: field.range, step: field.step, enabled: !auto)
             Text(auto ? (hasAutoSource ? "from \(source)" : "no sensor data yet") : "turn the crown")
                 .font(.system(size: 11)).foregroundStyle(Theme.label)
             Button("Done") {

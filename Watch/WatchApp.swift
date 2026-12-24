@@ -24,18 +24,19 @@ struct StageDopeWatchApp: App {
 struct HomeView: View {
     @EnvironmentObject var store: DataStore
     @ObservedObject var env = EnvironmentManager.shared
+    @State private var page = 0
 
     var body: some View {
         NavigationStack {
-            TabView {
-                StagesList()
+            TabView(selection: $page) {
+                StagesList().tag(0)
                 if let match = store.activeMatch {
                     if match.rifle.ballistics != nil {
-                        LiveDopePage(match: match)
+                        LiveDopePage(match: match, isActive: page == 1).tag(1)
                     }
-                    RangeCardPage(match: match)
+                    RangeCardPage(match: match).tag(2)
                 }
-                EnvironmentPage()
+                EnvironmentPage().tag(3)
             }
             .tabViewStyle(.page)
             .navigationDestination(for: Route.self) { route in

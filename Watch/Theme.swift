@@ -164,3 +164,50 @@ extension WindCall {
         speed > 0 ? "\(Fmt.trim(speed))\(unit.rawValue) @ \(clock):00" : "calm"
     }
 }
+
+/// Digital Crown control that moves a value one whole step per crown click.
+/// (Binding the crown straight to a value with a large `by:` makes small turns
+/// snap back to the old value.) Takes the crown's focus while `enabled`.
+struct CrownSteps: ViewModifier {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    var enabled = true
+    @State private var index: Double = 0
+    @FocusState private var focused: Bool
+
+    private var maxIndex: Double { ((range.upperBound - range.lowerBound) / step).rounded(.down) }
+
+    func body(content: Content) -> some View {
+        content
+            .focusable(enabled)
+            .focused($focused)
+            .digitalCrownRotation($index, from: 0, through: maxIndex, by: 1,
+                                  sensitivity: .medium, isContinuous: false, isHapticFeedbackEnabled: true)
+            .onAppear {
+                sync()
+                if enabled { focused = true }
+            }
+            .onChange(of: index) { _, i in
+                let v = range.lowerBound + min(max(i.rounded(), 0), maxIndex) * step
+                if abs(v - value) > step / 2 { value = v }
+            }
+            .onChange(of: value) { _, _ in sync() }
+            .onChange(of: enabled) { _, e in
+                sync()
+                focused = e
+            }
+    }
+
+    private func sync() {
+        let i = min(max(((value - range.lowerBound) / step).rounded(), 0), maxIndex)
+        if abs(i - index) >= 1 { index = i }
+    }
+}
+
+extension View {
+    func crownSteps(_ value: Binding<Double>, in range: ClosedRange<Double>, step: Double,
+                    enabled: Bool = true) -> some View {
+        modifier(CrownSteps(value: value, range: range, step: step, enabled: enabled))
+    }
+}

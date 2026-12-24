@@ -143,10 +143,7 @@ private struct CrownPar: ViewModifier {
 
     func body(content: Content) -> some View {
         if let parAdjust, enabled {
-            content
-                .focusable()
-                .digitalCrownRotation(parAdjust, from: 10, through: 900, by: 5,
-                                      sensitivity: .low, isContinuous: false, isHapticFeedbackEnabled: true)
+            content.crownSteps(parAdjust, in: 10...900, step: 5)
         } else {
             content
         }
