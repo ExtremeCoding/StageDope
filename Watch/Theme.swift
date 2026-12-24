@@ -49,15 +49,17 @@ struct DopeNumber: View {
     var size: CGFloat = 34
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 2) {
+        // Large sizes use the rounded face (narrow decimal point) so two columns fit side by side.
+        let big = size >= 40
+        HStack(alignment: .firstTextBaseline, spacing: big ? 1 : 2) {
             Text(parts.0)
-                .font(.system(size: size * 0.55, weight: .medium))
+                .font(.system(size: size * (big ? 0.45 : 0.55), weight: .semibold))
                 .foregroundStyle(color)
             Text(parts.1)
-                .font(Theme.mono(size, weight: .bold))
+                .font(big ? Theme.number(size, weight: .bold) : Theme.mono(size, weight: .bold))
                 .foregroundStyle(.white)
             Text(parts.2)
-                .font(.system(size: size * 0.5, weight: .bold))
+                .font(.system(size: size * (big ? 0.42 : 0.5), weight: .bold))
                 .foregroundStyle(color)
         }
         .lineLimit(1)

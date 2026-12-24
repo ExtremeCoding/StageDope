@@ -12,11 +12,66 @@ struct LiveFireLayout: View {
     let badgeTop: String
     let badgeBottom: String
     let onWindTap: () -> Void
+    /// false (Live Dope): no corner circles; ELEV/WIND sit lower and bigger, tap WIND to set wind.
+    var showCircles = true
     @ObservedObject var env = EnvironmentManager.shared
 
     var body: some View {
+        if showCircles { standard } else { large }
+    }
+
+    private var large: some View {
         let u = match.units
-        VStack(spacing: 2) {
+        return VStack(spacing: 2) {
+            topSection
+            Spacer(minLength: 8)
+            HStack(alignment: .top, spacing: 0) {
+                column("ELEV", DopeNumber(parts: Fmt.elevParts(dope.elevation, unit: u.angular),
+                                          color: Theme.elevation, size: 46), large: true)
+                Rectangle().fill(Theme.rule).frame(width: 1, height: 76)
+                Button(action: onWindTap) {
+                    VStack(spacing: 1) {
+                        column("WIND", DopeNumber(parts: Fmt.windParts(dope.windage, unit: u.angular),
+                                                  color: Theme.windage, size: 46), large: true)
+                        Text(dope.wind.speed > 0 ? dope.wind.short(u.wind) : "tap to set wind")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.wind)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var topSection: some View {
+        let u = match.units
+        return VStack(spacing: 2) {
+            header
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(distance > 0 ? Fmt.grouped(distance) : "—")
+                    .font(Theme.mono(40, weight: .bold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                Text(u.distance.rawValue.uppercased())
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.label)
+            }
+            Text(statsLine)
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(dope.manual ? Theme.wind : Theme.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+
+    private var standard: some View {
+        let u = match.units
+        return VStack(spacing: 2) {
             header
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(distance > 0 ? Fmt.grouped(distance) : "—")
@@ -93,11 +148,11 @@ struct LiveFireLayout: View {
         return t
     }
 
-    private func column<V: View>(_ title: String, _ number: V) -> some View {
+    private func column<V: View>(_ title: String, _ number: V, large: Bool = false) -> some View {
         VStack(spacing: 0) {
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.label)
+            Text(title).font(.system(size: large ? 13 : 11, weight: .semibold)).foregroundStyle(Theme.label)
             number
-            Text(match.units.angular.rawValue).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.label)
+            Text(match.units.angular.rawValue).font(.system(size: large ? 12 : 10, weight: .semibold)).foregroundStyle(Theme.label)
         }
         .frame(maxWidth: .infinity)
     }
@@ -117,8 +172,8 @@ struct LiveDopePage: View {
         let probe = Target(distance: distance, manual: false)
         let dope = DopeCalc.dope(for: probe, wind: wind, match: match, atmosphere: env.atmosphere)
         LiveFireLayout(match: match, distance: distance, dope: dope,
-                       badgeTop: "⟲", badgeBottom: "crown",
-                       onWindTap: { editingWind = true })
+                       badgeTop: "", badgeBottom: "",
+                       onWindTap: { editingWind = true }, showCircles: false)
             .crownSteps($distance, in: 25...2500, step: 25, enabled: isActive && !editingWind)
             .sheet(isPresented: $editingWind) {
                 WindEditor(key: EnvironmentManager.liveWindKey, original: WindCall(speed: 0, clock: 3),
