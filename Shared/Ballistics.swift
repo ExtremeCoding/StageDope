@@ -85,15 +85,15 @@ enum Solver {
 
     /// - Parameters:
     ///   - zeroYards: zero distance (in yards).
-    ///   - windSpeedMph: full wind speed; direction from `windClock` (12 = headwind, 3 = from the right).
+    ///   - windSpeedMph: full wind speed; direction from `windAngleDeg` (0 = headwind, 90 = from the right).
     ///   - angleDeg: shot angle up/down from level.
     static func solve(_ b: Ballistics, zeroYards: Double, atmosphere: Atmosphere,
-                      windSpeedMph: Double, windClock: Int, angleDeg: Double = 0,
+                      windSpeedMph: Double, windAngleDeg: Double, angleDeg: Double = 0,
                       distancesYards: [Double]) -> [DopeSolution] {
         guard b.bc > 0, b.muzzleVelocity > 0, !distancesYards.isEmpty else { return [] }
         let zeroM = max(zeroYards, 10) * 0.9144
         let launch = zeroAngle(b, zeroM: zeroM, atmosphere: atmosphere)
-        let theta = Double(windClock % 12) * .pi / 6
+        let theta = windAngleDeg * .pi / 180
         let w = windSpeedMph * 0.44704
         // Air velocity (where the air is moving to): x downrange, z to the right.
         let wind = (x: -w * cos(theta), z: -w * sin(theta))

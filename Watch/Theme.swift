@@ -107,7 +107,7 @@ struct WindDial: View {
                 Image(systemName: "arrow.down")
                     .font(.system(size: size * 0.38, weight: .heavy))
                     .foregroundStyle(Theme.danger)
-                    .rotationEffect(.degrees(Double(wind.clock % 12) * 30))
+                    .rotationEffect(.degrees(wind.angleDeg))
             } else {
                 Text("calm").font(.system(size: size * 0.2)).foregroundStyle(Theme.label)
             }
@@ -132,12 +132,13 @@ struct WindArrow: View {
 struct PillButtonStyle: ButtonStyle {
     var color: Color
     var foreground: Color = .black
+    var padding: CGFloat = 18
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 15, weight: .bold))
             .foregroundStyle(foreground)
-            .padding(.horizontal, 18)
+            .padding(.horizontal, padding)
             .frame(height: 32)
             .background(color.opacity(configuration.isPressed ? 0.6 : 1), in: Capsule())
     }

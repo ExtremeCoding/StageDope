@@ -35,7 +35,7 @@ enum DopeCalc {
                       wind: WindCall, angle: Double = 0, distances: [Double]) -> [DopeSolution] {
         guard let b = rifle.ballistics else { return [] }
         return Solver.solve(b, zeroYards: yards(rifle.zero, units.distance), atmosphere: atmosphere,
-                            windSpeedMph: mph(wind.speed, units.wind), windClock: wind.clock,
+                            windSpeedMph: mph(wind.speed, units.wind), windAngleDeg: wind.angleDeg,
                             angleDeg: angle, distancesYards: distances.map { yards($0, units.distance) })
     }
 }

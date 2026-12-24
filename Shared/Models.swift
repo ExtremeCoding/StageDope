@@ -35,8 +35,14 @@ struct WindCall: Codable, Equatable {
     /// Clock direction the wind comes from (12 = head, 3 = from the right, 6 = tail, 9 = from the left).
     var clock: Int = 3
     var notes: String = ""
+    /// Exact direction it comes from, degrees clockwise from the target line (live wind meter).
+    /// nil = use the whole-hour `clock`.
+    var degrees: Double? = nil
 
     var isSet: Bool { speed > 0 || gust != nil || !notes.isEmpty }
+
+    /// Direction for the solver and the dial: the exact angle when known, else the clock hour.
+    var angleDeg: Double { degrees ?? Double(clock % 12) * 30 }
 }
 
 // MARK: - Dope card content

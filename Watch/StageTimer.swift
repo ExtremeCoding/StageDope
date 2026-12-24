@@ -21,7 +21,6 @@ final class StageTimer: NSObject, ObservableObject {
     private var ticker: AnyCancellable?
     private var firedMarks = Set<Int>()
     private var lastStandbyTick = Int.max
-    private var runtime: WKExtendedRuntimeSession?
 
     func configure(_ s: TimerSettings) {
         guard phase == .idle || phase == .finished else { return }
@@ -164,28 +163,7 @@ final class StageTimer: NSObject, ObservableObject {
 
     // MARK: Background runtime
 
-    private func beginRuntime() {
-        guard runtime == nil else { return }
-        let s = WKExtendedRuntimeSession()
-        s.delegate = self
-        s.start()
-        runtime = s
-    }
+    private func beginRuntime() { RuntimeKeeper.shared.acquire("timer") }
 
-    private func endRuntime() {
-        runtime?.invalidate()
-        runtime = nil
-    }
-}
-
-extension StageTimer: WKExtendedRuntimeSessionDelegate {
-    nonisolated func extendedRuntimeSessionDidStart(_ extendedRuntimeSession: WKExtendedRuntimeSession) {}
-    nonisolated func extendedRuntimeSessionWillExpire(_ extendedRuntimeSession: WKExtendedRuntimeSession) {}
-    nonisolated func extendedRuntimeSession(_ extendedRuntimeSession: WKExtendedRuntimeSession,
-                                            didInvalidateWith reason: WKExtendedRuntimeSessionInvalidationReason,
-                                            error: Error?) {
-        Task { @MainActor in
-            if self.runtime === extendedRuntimeSession { self.runtime = nil }
-        }
-    }
+    private func endRuntime() { RuntimeKeeper.shared.release("timer") }
 }

@@ -15,6 +15,8 @@ struct StageDopeWatchApp: App {
                     if phase == .active {
                         SyncManager.shared.requestSync()
                         EnvironmentManager.shared.refreshWeatherIfStale()
+                        CalypsoManager.shared.resume()
+                        RuntimeKeeper.shared.resume()
                     }
                 }
         }
@@ -53,7 +55,10 @@ struct HomeView: View {
                 }
             }
         }
-        .onAppear { env.start() }
+        .onAppear {
+            env.start()
+            CalypsoManager.shared.resume()
+        }
     }
 }
 

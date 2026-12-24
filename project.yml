@@ -59,6 +59,7 @@ targets:
         WKBackgroundModes: [physical-therapy]
         NSLocationWhenInUseUsageDescription: Your location is used to get local temperature and humidity for the ballistics calculator.
         NSMotionUsageDescription: The barometer and altimeter supply air pressure and altitude for the ballistics calculator.
+        NSBluetoothAlwaysUsageDescription: Bluetooth connects to a Calypso wind meter for live wind in the ballistics calculator.
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:
