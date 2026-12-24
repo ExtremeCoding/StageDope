@@ -57,6 +57,16 @@ struct Target: Codable, Identifiable, Equatable {
     var shots: Int = 0
     var position: String = ""
     var notes: String = ""
+    /// true = show the typed elevation/windage (e.g. from a Kestrel); false = calculate.
+    /// nil (older data): manual if numbers were typed or the rifle has no ballistics.
+    var manual: Bool? = nil
+    /// Shot angle up/down from level, degrees (calculated dope only).
+    var angle: Double? = nil
+
+    func isManual(rifle: RifleProfile) -> Bool {
+        if rifle.ballistics == nil { return true }
+        return manual ?? (elevation != 0 || windage != 0)
+    }
 }
 
 /// Haptic/beep alerts while the stage clock runs, in seconds remaining.
@@ -100,6 +110,22 @@ struct RifleProfile: Codable, Equatable {
     var zero: Double = 100
     var notes: String = ""
     var dope: [DopeRow] = []
+    /// Bullet data for the solver; nil = no calculator, use typed dope only.
+    var ballistics: Ballistics? = nil
+    /// Watch range card distances (match distance unit).
+    var cardStart: Double? = nil
+    var cardEnd: Double? = nil
+    var cardStep: Double? = nil
+
+    var label: String {
+        [name, cartridge].filter { !$0.isEmpty }.joined(separator: " : ")
+    }
+
+    var cardDistances: [Double] {
+        let a = cardStart ?? 100, b = cardEnd ?? 1000, st = max(cardStep ?? 50, 5)
+        guard b >= a else { return [a] }
+        return Array(stride(from: a, through: b, by: st))
+    }
 }
 
 struct Match: Codable, Identifiable, Equatable {
@@ -129,6 +155,7 @@ enum Fmt {
 
     /// "U 4.2" / "D 0.3"
     static func elevation(_ v: Double, unit: AngularUnit) -> String {
+        guard v.isFinite else { return "—" }
         let d = unit == .mil ? 1 : 2
         if v == 0 { return "0" }
         return (v > 0 ? "U " : "D ") + angle(v, decimals: d)
@@ -136,6 +163,7 @@ enum Fmt {
 
     /// "L 0.4" / "R 1.1"
     static func windage(_ v: Double, unit: AngularUnit) -> String {
+        guard v.isFinite else { return "—" }
         let d = unit == .mil ? 1 : 2
         if v == 0 { return "0" }
         return (v < 0 ? "L " : "R ") + angle(v, decimals: d)
@@ -149,6 +177,28 @@ enum Fmt {
         var s = "\(trim(w.speed))"
         if let g = w.gust, g > 0 { s += "–\(trim(g))" }
         return "\(s) \(unit.rawValue) @ \(w.clock):00"
+    }
+
+    /// Arrow + magnitude + letter pieces for dope display, e.g. ("↑", "2.3", "U").
+    static func elevParts(_ v: Double, unit: AngularUnit) -> (String, String, String) {
+        guard v.isFinite else { return ("", "—", "") }
+        let d = unit == .mil ? 1 : 2
+        if abs(v) < 0.05 { return ("", "0", "") }
+        return v > 0 ? ("↑", angle(v, decimals: d), "U") : ("↓", angle(v, decimals: d), "D")
+    }
+
+    static func windParts(_ v: Double, unit: AngularUnit) -> (String, String, String) {
+        guard v.isFinite else { return ("", "—", "") }
+        let d = unit == .mil ? 1 : 2
+        if abs(v) < 0.05 { return ("", "0", "") }
+        return v < 0 ? ("←", angle(v, decimals: d), "L") : ("→", angle(v, decimals: d), "R")
+    }
+
+    static func grouped(_ v: Double) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.maximumFractionDigits = 0
+        return f.string(from: NSNumber(value: v.rounded())) ?? String(Int(v))
     }
 
     static func clock(_ seconds: Double) -> String {

@@ -41,7 +41,7 @@ struct MatchEditor: View {
             Section {
                 ForEach($match.stages) { $stage in
                     NavigationLink {
-                        StageEditor(stage: $stage, units: match.units)
+                        StageEditor(stage: $stage, units: match.units, rifle: match.rifle)
                     } label: {
                         HStack {
                             Text("\(stage.number)")
@@ -97,6 +97,7 @@ struct MatchEditor: View {
 struct StageEditor: View {
     @Binding var stage: Stage
     let units: UnitSettings
+    let rifle: RifleProfile
 
     var body: some View {
         Form {
@@ -126,9 +127,9 @@ struct StageEditor: View {
                 ForEach($stage.targets) { $target in
                     let i = stage.targets.firstIndex { $0.id == target.id } ?? 0
                     NavigationLink {
-                        TargetEditor(target: $target, index: i, units: units)
+                        TargetEditor(target: $target, index: i, units: units, rifle: rifle)
                     } label: {
-                        TargetSummary(index: i, target: target, units: units)
+                        TargetSummary(index: i, target: target, units: units, rifle: rifle, stageWind: stage.wind)
                     }
                 }
                 .onDelete { stage.targets.remove(atOffsets: $0) }
@@ -154,8 +155,12 @@ struct TargetSummary: View {
     let index: Int
     let target: Target
     let units: UnitSettings
+    let rifle: RifleProfile
+    let stageWind: WindCall
 
     var body: some View {
+        let d = DopeCalc.dope(for: target, wind: (target.wind?.isSet ?? false) ? target.wind! : stageWind,
+                              match: Match(units: units, rifle: rifle), atmosphere: .standard)
         HStack {
             Text("T\(index + 1)").font(.caption.bold()).foregroundStyle(PhoneTheme.accent)
             VStack(alignment: .leading, spacing: 2) {
@@ -165,12 +170,16 @@ struct TargetSummary: View {
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
-                Text(Fmt.elevation(target.elevation, unit: units.angular))
+                Text(Fmt.elevation(d.elevation, unit: units.angular))
                     .foregroundStyle(PhoneTheme.elevation)
-                Text(Fmt.windage(target.windage, unit: units.angular))
+                Text(Fmt.windage(d.windage, unit: units.angular))
                     .foregroundStyle(PhoneTheme.windage)
             }
             .font(.body.bold().monospacedDigit())
+            Text(d.manual ? "MAN" : "CALC")
+                .font(.caption2.bold())
+                .foregroundStyle(d.manual ? PhoneTheme.accent : .secondary)
+                .frame(width: 34)
         }
     }
 }
@@ -181,6 +190,7 @@ struct TargetEditor: View {
     @Binding var target: Target
     let index: Int
     let units: UnitSettings
+    let rifle: RifleProfile
 
     var body: some View {
         Form {
@@ -194,14 +204,30 @@ struct TargetEditor: View {
             }
 
             Section {
-                SignedField(title: "Elevation", value: $target.elevation, negative: "D", positive: "U",
-                            color: PhoneTheme.elevation)
-                SignedField(title: "Windage", value: $target.windage, negative: "L", positive: "R",
-                            color: PhoneTheme.windage)
+                if rifle.ballistics != nil {
+                    Picker("Dope", selection: Binding(
+                        get: { target.isManual(rifle: rifle) },
+                        set: { target.manual = $0 })) {
+                        Text("Calculate").tag(false)
+                        Text("Manual").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if target.isManual(rifle: rifle) {
+                    SignedField(title: "Elevation", value: $target.elevation, negative: "D", positive: "U",
+                                color: PhoneTheme.elevation)
+                    SignedField(title: "Windage", value: $target.windage, negative: "L", positive: "R",
+                                color: PhoneTheme.windage)
+                } else {
+                    NumberField("Shot angle (°, + up)", value: Binding(
+                        get: { target.angle ?? 0 }, set: { target.angle = $0 == 0 ? nil : $0 }))
+                }
             } header: {
                 Text("Dope · \(units.angular.rawValue)")
             } footer: {
-                Text("Enter what your Kestrel gives you; it's shown as-is on the watch.")
+                Text(rifle.ballistics == nil
+                     ? "Enter what your Kestrel gives you; it's shown as-is on the watch. Add bullet data to the match's rifle to have the watch calculate dope."
+                     : "Calculate: the watch solves it live from its weather data and the wind you set. Manual: your typed (Kestrel) numbers are shown as-is.")
             }
 
             Section {
@@ -242,6 +268,28 @@ struct RifleEditor: View {
             }
 
             Section {
+                Toggle("Ballistics calculator", isOn: Binding(
+                    get: { rifle.ballistics != nil },
+                    set: { rifle.ballistics = $0 ? (rifle.ballistics ?? Ballistics()) : nil }))
+                if rifle.ballistics != nil {
+                    BallisticsEditor(b: Binding(get: { rifle.ballistics ?? Ballistics() },
+                                                set: { rifle.ballistics = $0 }))
+                }
+            } header: {
+                Text("Bullet data")
+            } footer: {
+                Text("With bullet data, the watch calculates dope for each target and the range card from live pressure, temperature and humidity. Twist, length and diameter are only needed for spin drift.")
+            }
+
+            if rifle.ballistics != nil {
+                Section("Watch range card (\(units.distance.rawValue))") {
+                    NumberField("From", value: Binding(get: { rifle.cardStart ?? 100 }, set: { rifle.cardStart = $0 }), decimals: false)
+                    NumberField("To", value: Binding(get: { rifle.cardEnd ?? 1000 }, set: { rifle.cardEnd = $0 }), decimals: false)
+                    NumberField("Step", value: Binding(get: { rifle.cardStep ?? 50 }, set: { rifle.cardStep = $0 }), decimals: false)
+                }
+            }
+
+            Section {
                 HStack {
                     Text(units.distance.rawValue).frame(maxWidth: .infinity, alignment: .leading)
                     Text("Elev").frame(maxWidth: .infinity, alignment: .leading)
@@ -271,10 +319,29 @@ struct RifleEditor: View {
             } header: {
                 Text("Dope table · \(units.angular.rawValue)")
             } footer: {
-                Text("A general range card for this rifle, shown on the watch under Rifle Dope.")
+                Text("Typed dope table, shown as the watch range card when the ballistics calculator is off.")
             }
         }
         .navigationTitle("Rifle")
+    }
+}
+
+struct BallisticsEditor: View {
+    @Binding var b: Ballistics
+
+    var body: some View {
+        Picker("Drag model", selection: $b.dragModel) {
+            ForEach(DragModel.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        NumberField("BC (\(b.dragModel.rawValue))", value: $b.bc, decimals: true, places: 3)
+        NumberField("Muzzle velocity (fps)", value: $b.muzzleVelocity, decimals: false)
+        NumberField("Bullet weight (gr)", value: $b.bulletWeight, decimals: true)
+        NumberField("Sight height (in)", value: $b.sightHeight)
+        NumberField("Twist (in/turn, 0 = off)", value: $b.twistRate)
+        Toggle("Right-hand twist", isOn: $b.rightTwist)
+        NumberField("Bullet length (in)", value: $b.bulletLength, decimals: true, places: 3)
+        NumberField("Bullet diameter (in)", value: $b.bulletDiameter, decimals: true, places: 3)
     }
 }
 
@@ -348,16 +415,18 @@ struct NumberField: View {
     let title: String
     @Binding var value: Double
     var decimals = true
+    var places = 2
 
-    init(_ title: String, value: Binding<Double>, decimals: Bool = true) {
+    init(_ title: String, value: Binding<Double>, decimals: Bool = true, places: Int = 2) {
         self.title = title
         self._value = value
         self.decimals = decimals
+        self.places = places
     }
 
     var body: some View {
         LabeledContent(title) {
-            CompactNumber(value: $value, decimals: decimals)
+            CompactNumber(value: $value, decimals: decimals, places: places)
                 .multilineTextAlignment(.trailing)
         }
     }
@@ -366,9 +435,10 @@ struct NumberField: View {
 struct CompactNumber: View {
     @Binding var value: Double
     var decimals = true
+    var places = 2
 
     var body: some View {
-        TextField("0", value: $value, format: .number.precision(.fractionLength(0...(decimals ? 2 : 0))))
+        TextField("0", value: $value, format: .number.precision(.fractionLength(0...(decimals ? places : 0))))
             .keyboardType(decimals ? .decimalPad : .numberPad)
             .font(.body.monospacedDigit())
     }

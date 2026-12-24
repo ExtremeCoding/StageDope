@@ -9,50 +9,37 @@ struct TimerPage: View {
     @ObservedObject var timer: StageTimer
 
     var body: some View {
-        VStack(spacing: 4) {
-            ZStack {
-                Circle()
-                    .stroke(Color(white: 0.2), lineWidth: 6)
-                Circle()
-                    .trim(from: 0, to: ringFraction)
-                    .stroke(ringColor, style: StrokeStyle(lineWidth: 6, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                    .animation(.linear(duration: 0.1), value: ringFraction)
-                VStack(spacing: 0) {
-                    Text(statusText)
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(statusColor)
-                    Text(bigText)
-                        .font(Theme.number(40))
-                        .foregroundStyle(bigColor)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.5)
-                    Text(subText)
-                        .font(.system(size: 12, weight: .medium).monospacedDigit())
-                        .foregroundStyle(Theme.label)
-                }
-                .padding(.horizontal, 10)
-            }
-            .padding(.horizontal, 8)
-
-            HStack(spacing: 6) {
+        VStack(spacing: 5) {
+            Spacer(minLength: 0)
+            Text(statusText)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(statusColor)
+            Text(bigText)
+                .font(Theme.number(timer.phase == .standby ? 64 : 54))
+                .foregroundStyle(bigColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+            SegmentBar(fraction: barFraction, color: barColor)
+                .padding(.horizontal, 6)
+            Text(subText)
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                .foregroundStyle(Theme.label)
+            Spacer(minLength: 2)
+            HStack(spacing: 10) {
                 if timer.phase == .running {
-                    Button {
-                        timer.split()
-                    } label: {
-                        Image(systemName: "flag.fill")
+                    Button(action: timer.split) {
+                        Image(systemName: "flag.fill").font(.system(size: 14, weight: .bold))
                     }
-                    .tint(Theme.windage)
-                    .frame(width: 52)
+                    .buttonStyle(PillButtonStyle(color: Theme.windage))
                 }
                 Button(action: timer.primaryAction) {
-                    Text(buttonTitle).font(.system(size: 17, weight: .bold))
+                    Text(buttonTitle)
                 }
-                .tint(buttonTint)
+                .buttonStyle(PillButtonStyle(color: buttonColor, foreground: buttonForeground))
                 .handGestureShortcut(.primaryAction)
             }
-            .buttonStyle(.borderedProminent)
         }
+        .padding(.bottom, 2)
         .navigationTitle(title)
         .onAppear { timer.configure(settings) }
         .onChange(of: settings) { _, s in timer.configure(s) }
@@ -61,11 +48,11 @@ struct TimerPage: View {
 
     // MARK: Text & colors
 
-    private var ringFraction: Double {
+    private var barFraction: Double {
         timer.phase == .standby ? 1 : max(0, min(1, timer.fractionRemaining))
     }
 
-    private var ringColor: Color {
+    private var barColor: Color {
         switch timer.phase {
         case .standby: return Theme.wind
         case .finished: return timer.timedOut ? Theme.danger : Theme.label
@@ -78,7 +65,7 @@ struct TimerPage: View {
 
     private var statusText: String {
         switch timer.phase {
-        case .idle: return "PAR"
+        case .idle: return "PAR TIME"
         case .standby: return "STANDBY"
         case .running: return "REMAINING"
         case .finished: return timer.timedOut ? "TIME" : "STOPPED"
@@ -114,14 +101,17 @@ struct TimerPage: View {
     private var subText: String {
         switch timer.phase {
         case .idle:
-            return settings.startDelay > 0 ? "delay \(settings.startDelay)s" + (settings.randomDelay > 0 ? "+\(settings.randomDelay)" : "") : "no delay"
+            if settings.startDelay > 0 {
+                return "delay \(settings.startDelay)s" + (settings.randomDelay > 0 ? " +0–\(settings.randomDelay)" : "")
+            }
+            return "no delay"
         case .standby: return "par \(Fmt.clock(timer.par))"
         case .running:
-            if let last = timer.splits.last { return "split \(timer.splits.count): \(Fmt.clockTenths(last))" }
+            if let last = timer.splits.last { return "split \(timer.splits.count)  \(Fmt.clockTenths(last))" }
             return "elapsed \(Fmt.clockTenths(timer.elapsed))"
         case .finished:
             if timer.timedOut { return "par \(Fmt.clock(timer.par))" }
-            return "left \(Fmt.clockTenths(timer.remaining))"
+            return "\(Fmt.clockTenths(timer.remaining)) left"
         }
     }
 
@@ -134,13 +124,16 @@ struct TimerPage: View {
         }
     }
 
-    private var buttonTint: Color {
+    private var buttonColor: Color {
         switch timer.phase {
-        case .idle: return Theme.elevation.opacity(0.8)
-        case .standby: return .gray
+        case .idle: return Theme.elevation
         case .running: return Theme.danger
-        case .finished: return .gray
+        default: return Color(white: 0.3)
         }
+    }
+
+    private var buttonForeground: Color {
+        timer.phase == .idle ? .black : .white
     }
 }
 

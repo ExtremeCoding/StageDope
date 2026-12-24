@@ -21,161 +21,45 @@ struct StageView: View {
     }
 }
 
-// MARK: - Dope card
+// MARK: - Dope card (range-card style list of the stage's targets)
 
 struct DopeCardPage: View {
     let match: Match
     let stage: Stage
+    @ObservedObject var env = EnvironmentManager.shared
 
     var body: some View {
+        let u = match.units
+        let stageWind = env.wind(for: stage.id, default: stage.wind)
         ScrollView {
-            VStack(spacing: 6) {
-                HStack {
-                    Text("DOPE · \(match.units.angular.rawValue)")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Theme.label)
-                    Spacer()
-                    if stage.wind.isSet {
-                        WindArrow(clock: stage.wind.clock, size: 11)
-                        Text(Fmt.wind(stage.wind, unit: match.units.wind))
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.wind)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                    }
-                }
+            VStack(spacing: 0) {
+                CardHeader(title: "DOPE CARD",
+                           lines: [match.rifle.label, "Wind: \(stageWind.short(u.wind))"])
                 if stage.targets.isEmpty {
                     Text("No targets on this stage.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 10)
+                        .font(.footnote).foregroundStyle(.secondary).padding(.top, 10)
                 }
                 ForEach(Array(stage.targets.enumerated()), id: \.element.id) { i, t in
+                    let w = env.wind(target: t, stage: stage)
+                    let d = DopeCalc.dope(for: t, wind: w.call, match: match, atmosphere: env.atmosphere)
                     NavigationLink {
                         TargetPager(match: match, stage: stage, start: i)
                     } label: {
-                        TargetCard(index: i, target: t, match: match, stageWind: stage.wind)
+                        RangeRow(distance: t.distance, unit: u, elevation: d.elevation, windage: d.windage,
+                                 caption: caption(i, t, manual: d.manual), highlight: i == 0)
                     }
                     .buttonStyle(.plain)
+                    Divider()
                 }
             }
         }
     }
-}
 
-struct TargetCard: View {
-    let index: Int
-    let target: Target
-    let match: Match
-    let stageWind: WindCall
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("T\(index + 1)")
-                    .font(.system(size: 12, weight: .heavy))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 4)
-                    .background(Theme.wind, in: RoundedRectangle(cornerRadius: 3))
-                Text(target.name.isEmpty ? "Target" : target.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Spacer(minLength: 2)
-                Text(Fmt.distance(target.distance, unit: match.units.distance))
-                    .font(Theme.number(15))
-            }
-            HStack(spacing: 8) {
-                LabeledValue(label: "ELEV", value: Fmt.elevation(target.elevation, unit: match.units.angular),
-                             color: Theme.elevation, size: 22)
-                Spacer(minLength: 0)
-                LabeledValue(label: "WIND", value: Fmt.windage(target.windage, unit: match.units.angular),
-                             color: Theme.windage, size: 22)
-            }
-            let extras = detailLine
-            if !extras.isEmpty {
-                Text(extras)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(2)
-            }
-        }
-        .padding(8)
-        .background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-    }
-
-    private var detailLine: String {
-        var parts: [String] = []
-        if let w = target.wind, w.isSet { parts.append(Fmt.wind(w, unit: match.units.wind)) }
-        if target.sizeInches > 0 { parts.append("\(Fmt.trim(target.sizeInches))\"") }
-        if target.shots > 0 { parts.append("\(target.shots) rd") }
-        if !target.position.isEmpty { parts.append(target.position) }
-        return parts.joined(separator: " · ")
-    }
-}
-
-/// Full-screen, one target per page — biggest possible numbers for a quick glance.
-struct TargetPager: View {
-    let match: Match
-    let stage: Stage
-    let start: Int
-    @State private var page = 0
-
-    var body: some View {
-        TabView(selection: $page) {
-            ForEach(Array(stage.targets.enumerated()), id: \.element.id) { i, t in
-                TargetBig(index: i, count: stage.targets.count, target: t, match: match, stageWind: stage.wind)
-                    .tag(i)
-            }
-        }
-        .tabViewStyle(.verticalPage)
-        .onAppear { page = start }
-    }
-}
-
-struct TargetBig: View {
-    let index: Int
-    let count: Int
-    let target: Target
-    let match: Match
-    let stageWind: WindCall
-
-    var body: some View {
-        let wind = (target.wind?.isSet ?? false) ? target.wind! : stageWind
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text("T\(index + 1)/\(count)")
-                    .font(.system(size: 12, weight: .heavy))
-                    .foregroundStyle(Theme.wind)
-                Text(target.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Spacer()
-                Text(Fmt.distance(target.distance, unit: match.units.distance))
-                    .font(Theme.number(17))
-            }
-            LabeledValue(label: "ELEVATION \(match.units.angular.rawValue)",
-                         value: Fmt.elevation(target.elevation, unit: match.units.angular),
-                         color: Theme.elevation, size: 44)
-            LabeledValue(label: "WINDAGE \(match.units.angular.rawValue)",
-                         value: Fmt.windage(target.windage, unit: match.units.angular),
-                         color: Theme.windage, size: 38)
-            if wind.isSet {
-                HStack(spacing: 4) {
-                    WindArrow(clock: wind.clock, size: 12)
-                    Text(Fmt.wind(wind, unit: match.units.wind))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.wind)
-                }
-            }
-            if !target.notes.isEmpty || !target.position.isEmpty {
-                Text([target.position, target.notes].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.label)
-                    .lineLimit(2)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 4)
+    private func caption(_ i: Int, _ t: Target, manual: Bool) -> String {
+        var s = "T\(i + 1)"
+        if !t.name.isEmpty { s += " \(t.name)" }
+        if manual && match.rifle.ballistics != nil { s += " ·M" }
+        return s
     }
 }
 
@@ -197,7 +81,7 @@ struct StageBriefPage: View {
                 }
                 if stage.wind.isSet {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("WIND").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.label)
+                        Text("WIND CALL").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.label)
                         HStack(spacing: 6) {
                             WindArrow(clock: stage.wind.clock, size: 18)
                             Text(Fmt.wind(stage.wind, unit: match.units.wind))
@@ -215,50 +99,18 @@ struct StageBriefPage: View {
                         Text(stage.brief).font(.system(size: 14))
                     }
                 }
+                ForEach(Array(stage.targets.enumerated()), id: \.element.id) { i, t in
+                    if !t.notes.isEmpty || !t.position.isEmpty || t.shots > 0 {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("T\(i + 1) \(t.name)").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.distance)
+                            Text([t.shots > 0 ? "\(t.shots) rd" : "", t.sizeInches > 0 ? "\(Fmt.trim(t.sizeInches))\"" : "",
+                                  t.position, t.notes].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.system(size: 12)).foregroundStyle(Theme.label)
+                        }
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-}
-
-// MARK: - Rifle dope table
-
-struct RifleDopeView: View {
-    let match: Match
-
-    var body: some View {
-        let u = match.units
-        List {
-            if !match.rifle.name.isEmpty || !match.rifle.cartridge.isEmpty {
-                VStack(alignment: .leading) {
-                    Text(match.rifle.name).font(.headline)
-                    Text("\(match.rifle.cartridge) · \(Fmt.trim(match.rifle.zero))\(u.distance.rawValue) zero")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            HStack {
-                Text(u.distance.rawValue.uppercased()).frame(maxWidth: .infinity, alignment: .leading)
-                Text("ELEV").frame(maxWidth: .infinity, alignment: .trailing)
-                Text(u.wind == .mph ? "10MPH" : "5M/S").frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Theme.label)
-            .listRowBackground(Color.clear)
-
-            ForEach(match.rifle.dope.sorted { $0.distance < $1.distance }) { r in
-                HStack {
-                    Text(Fmt.trim(r.distance))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(Fmt.angle(r.elevation, decimals: u.angular == .mil ? 1 : 2))
-                        .foregroundStyle(Theme.elevation)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                    Text(Fmt.angle(r.windPerTen, decimals: u.angular == .mil ? 1 : 2))
-                        .foregroundStyle(Theme.windage)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                }
-                .font(Theme.number(17))
-            }
-        }
-        .navigationTitle("Dope \(u.angular.rawValue)")
     }
 }

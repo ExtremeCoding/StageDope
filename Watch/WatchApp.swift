@@ -12,7 +12,10 @@ struct StageDopeWatchApp: App {
             HomeView()
                 .environmentObject(store)
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { SyncManager.shared.requestSync() }
+                    if phase == .active {
+                        SyncManager.shared.requestSync()
+                        EnvironmentManager.shared.refreshWeatherIfStale()
+                    }
                 }
         }
     }
@@ -20,63 +23,27 @@ struct StageDopeWatchApp: App {
 
 struct HomeView: View {
     @EnvironmentObject var store: DataStore
+    @ObservedObject var env = EnvironmentManager.shared
 
     var body: some View {
         NavigationStack {
-            List {
+            TabView {
+                StagesList()
                 if let match = store.activeMatch {
-                    Section {
-                        ForEach(match.stages) { stage in
-                            NavigationLink(value: Route.stage(match.id, stage.id)) {
-                                StageRow(stage: stage)
-                            }
-                        }
-                        if match.stages.isEmpty {
-                            Text("No stages yet").foregroundStyle(.secondary)
-                        }
-                    } header: {
-                        Text(match.name)
+                    if match.rifle.ballistics != nil {
+                        LiveDopePage(match: match)
                     }
-
-                    if !match.rifle.dope.isEmpty {
-                        NavigationLink(value: Route.rifle(match.id)) {
-                            Label("Rifle Dope", systemImage: "scope")
-                        }
-                    }
-                } else {
-                    Text("Build matches and dope cards in the StageDope app on your iPhone.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    RangeCardPage(match: match)
                 }
-
-                NavigationLink(value: Route.quickTimer) {
-                    Label("Quick Timer", systemImage: "stopwatch")
-                }
-
-                if store.payload.matches.count > 1 {
-                    NavigationLink(value: Route.matches) {
-                        Label("Matches", systemImage: "list.bullet")
-                    }
-                }
-
-                if let last = SyncManager.lastSync {
-                    Text("Synced \(last.formatted(.relative(presentation: .named)))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .listRowBackground(Color.clear)
-                }
+                EnvironmentPage()
             }
-            .navigationTitle("StageDope")
+            .tabViewStyle(.page)
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case let .stage(mid, sid):
                     if let m = store.payload.matches.first(where: { $0.id == mid }),
                        let s = m.stages.first(where: { $0.id == sid }) {
                         StageView(match: m, stage: s)
-                    }
-                case let .rifle(mid):
-                    if let m = store.payload.matches.first(where: { $0.id == mid }) {
-                        RifleDopeView(match: m)
                     }
                 case .quickTimer:
                     QuickTimerView(defaults: store.payload.defaultTimer)
@@ -85,12 +52,57 @@ struct HomeView: View {
                 }
             }
         }
+        .onAppear { env.start() }
+    }
+}
+
+struct StagesList: View {
+    @EnvironmentObject var store: DataStore
+
+    var body: some View {
+        List {
+            if let match = store.activeMatch {
+                Section {
+                    ForEach(match.stages) { stage in
+                        NavigationLink(value: Route.stage(match.id, stage.id)) {
+                            StageRow(stage: stage)
+                        }
+                    }
+                    if match.stages.isEmpty {
+                        Text("No stages yet").foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(match.name)
+                }
+            } else {
+                Text("Build matches and dope cards in the StageDope app on your iPhone.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            NavigationLink(value: Route.quickTimer) {
+                Label("Quick Timer", systemImage: "stopwatch")
+            }
+
+            if store.payload.matches.count > 1 {
+                NavigationLink(value: Route.matches) {
+                    Label("Matches", systemImage: "list.bullet")
+                }
+            }
+
+            if let last = SyncManager.lastSync {
+                Text("Synced \(last.formatted(.relative(presentation: .named)))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .navigationTitle("StageDope")
     }
 }
 
 enum Route: Hashable {
     case stage(UUID, UUID)
-    case rifle(UUID)
     case quickTimer
     case matches
 }
