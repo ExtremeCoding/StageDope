@@ -52,6 +52,8 @@ struct HomeView: View {
                     QuickTimerView(defaults: store.payload.defaultTimer)
                 case .matches:
                     MatchPickerView()
+                case .shotTest:
+                    ShotTestView()
                 }
             }
         }
@@ -90,6 +92,10 @@ struct StagesList: View {
                 Label("Quick Timer", systemImage: "stopwatch")
             }
 
+            NavigationLink(value: Route.shotTest) {
+                Label("Shot Detect", systemImage: "waveform")
+            }
+
             if store.payload.matches.count > 1 {
                 NavigationLink(value: Route.matches) {
                     Label("Matches", systemImage: "list.bullet")
@@ -111,6 +117,7 @@ enum Route: Hashable {
     case stage(UUID, UUID)
     case quickTimer
     case matches
+    case shotTest
 }
 
 struct StageRow: View {
