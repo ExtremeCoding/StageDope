@@ -2,7 +2,7 @@
 """Registers the app's bundle IDs and makes fresh App Store provisioning profiles
 through the App Store Connect API, then installs them for xcodebuild.
 
-Usage: ci_signing.py <dist-cert-serial-hex> <bundle-id>=<env-var> [...]
+Usage: ci_signing.py <dist-cert-serial-hex> <bundle-id>=<env-var>[:CAP,...] [...]
 
 Needs ASC_KEY_ID, ASC_ISSUER_ID, ASC_API_KEY_P8 in the environment (an API key with
 the Admin or App Manager role). Writes <env-var>=<profile name> and
@@ -70,6 +70,20 @@ def ensure_bundle_id(identifier, name):
     return call("POST", "/bundleIds", body)["data"]["id"]
 
 
+def ensure_capabilities(bundle_pk, caps):
+    have = {c["attributes"]["capabilityType"]
+            for c in call("GET", f"/bundleIds/{bundle_pk}/bundleIdCapabilities?limit=200")["data"]}
+    for cap in caps:
+        if cap in have:
+            continue
+        print(f"Enabling capability {cap}")
+        call("POST", "/bundleIdCapabilities", {"data": {
+            "type": "bundleIdCapabilities",
+            "attributes": {"capabilityType": cap},
+            "relationships": {"bundleId": {"data": {"type": "bundleIds", "id": bundle_pk}}},
+        }})
+
+
 def fresh_profile(name, bundle_pk, cert_id):
     for p in call("GET", f"/profiles?filter[name]={urllib.request.quote(name)}&limit=50")["data"]:
         if p["attributes"]["name"] == name:
@@ -95,7 +109,10 @@ def main():
         os.makedirs(d, exist_ok=True)
     env_lines = []
     for identifier, var in pairs:
+        # <bundle-id>=<env-var>[:CAP1,CAP2] enables those capabilities on the bundle ID first.
+        var, _, caps = var.partition(":")
         pk = ensure_bundle_id(identifier, "StageDope " + identifier.rsplit(".", 1)[-1])
+        ensure_capabilities(pk, [c for c in caps.split(",") if c])
         name = f"StageDope CI {identifier}"
         content = fresh_profile(name, pk, cert_id)
         plist = plistlib.loads(subprocess.run(["security", "cms", "-D"], input=content,

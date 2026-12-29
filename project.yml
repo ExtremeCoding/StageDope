@@ -48,6 +48,10 @@ targets:
     sources:
       - Watch
       - Shared
+    entitlements:
+      path: Watch/StageDopeWatch.entitlements
+      properties:
+        com.apple.developer.healthkit: true
     info:
       path: Watch/Info.plist
       properties:
@@ -56,11 +60,13 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.wscanaday.stagedope
-        WKBackgroundModes: [physical-therapy]
+        WKBackgroundModes: [physical-therapy, workout-processing]
         NSLocationWhenInUseUsageDescription: Your location is used to get local temperature and humidity for the ballistics calculator.
         NSMotionUsageDescription: The barometer and altimeter supply air pressure and altitude for the ballistics calculator.
         NSBluetoothAlwaysUsageDescription: Bluetooth connects to a Calypso wind meter for live wind in the ballistics calculator.
         NSMicrophoneUsageDescription: The microphone listens for the sound of your shots and the start beep, to count shots and move through a stage hands-free.
+        NSHealthShareUsageDescription: Shot detect runs a workout session (nothing is saved) to read the accelerometer fast enough to feel recoil.
+        NSHealthUpdateUsageDescription: Shot detect runs a workout session (nothing is saved) to read the accelerometer fast enough to feel recoil.
         ITSAppUsesNonExemptEncryption: false
     settings:
       base:

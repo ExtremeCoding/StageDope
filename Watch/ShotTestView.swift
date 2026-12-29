@@ -46,7 +46,7 @@ struct ShotTestView: View {
                            history: det.soundHistory.map { ($0 + 60) / 60 },
                            threshold: (det.soundThresholdDb + 60) / 60,
                            color: Theme.windage)
-                LevelGraph(title: "Motion",
+                LevelGraph(title: det.motionRateHz > 0 ? "Motion \(Int(det.motionRateHz)) Hz" : "Motion",
                            value: String(format: "%.1f g", det.motionG),
                            maxText: String(format: "max %.1f", det.maxG),
                            history: det.motionHistory.map { $0 / motionScale },
@@ -84,7 +84,7 @@ struct ShotTestView: View {
             } header: {
                 Text("Settings")
             } footer: {
-                Text("A shot needs a sound over the Sound level and a jolt over the Motion level within the pair time. A shot from the next bay is loud but doesn't jolt your wrist, so it shows as \"sound only\". Use the max readings after a few shots to set the levels.")
+                Text("A shot needs a sound over the Sound level and a jolt over the Motion level within the pair time. A shot from the next bay is loud but doesn't jolt your wrist, so it shows as \"sound only\". Use the max readings after a few shots to set the levels.\n\nLog: dB, then ms the sound stayed over the level. A sound with no jolt shows ~g, the biggest motion within 0.1 s of it: if your shots show ~1.5g, set Motion just under that.")
             }
         }
         .navigationTitle("Shot detect")
@@ -125,8 +125,10 @@ private struct LogRow: View {
     private var detail: String {
         var parts: [String] = []
         if let d = entry.db { parts.append(String(format: "%.0fdB", d)) }
+        if let s = entry.spanMs { parts.append(String(format: "%.0fms", s)) }
         if let g = entry.g { parts.append(String(format: "%.1fg", g)) }
-        if let o = entry.offsetMs { parts.append(String(format: "%+.0fms", o)) }
+        if let o = entry.offsetMs { parts.append(String(format: "%+.0f", o)) }
+        if let n = entry.nearG { parts.append(String(format: "~%.1fg", n)) }
         return parts.joined(separator: " ")
     }
 }

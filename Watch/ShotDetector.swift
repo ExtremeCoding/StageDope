@@ -45,6 +45,11 @@ final class ShotDetector: ObservableObject {
         let g: Double?
         /// Motion time minus sound time, ms.
         let offsetMs: Double?
+        /// How long the sound stayed over the threshold, ms (own shot vs. the next bay).
+        var spanMs: Double? = nil
+        /// For a sound with no jolt: the biggest motion within ±`nearSpan` of it, so a
+        /// threshold that is just too high shows up in the log.
+        var nearG: Double? = nil
     }
 
     // MARK: Settings
@@ -74,21 +79,34 @@ final class ShotDetector: ObservableObject {
     @Published private(set) var soundHistory: [Double] = Array(repeating: -90, count: historyCount)
     @Published private(set) var motionHistory: [Double] = Array(repeating: 0, count: historyCount)
 
+    /// Accelerometer rate in use (800 with a workout session, else 100), 0 = not running.
+    @Published private(set) var motionRateHz: Double = 0
+
     static let historyCount = 80
     static let tick: TimeInterval = 0.05
-    /// Hold raw events this long before pairing them (audio buffer + accelerometer batch latency).
-    static let settle: TimeInterval = 0.5
-    /// A new event of the same kind can't start sooner than this after the last one.
-    static let refractory: TimeInterval = 0.15
+    /// A new sound event can't start sooner than this after the last one (echoes, baffle ring).
+    static let soundRefractory: TimeInterval = 0.4
+    /// A new jolt can't start sooner than this after the last one.
+    static let motionRefractory: TimeInterval = 0.15
+    /// Window searched for the biggest motion around a lone sound.
+    static let nearSpan: TimeInterval = 0.1
+
+    /// Hold raw events this long before pairing them: audio buffer latency, plus the ~1 s
+    /// batches the 800 Hz accelerometer arrives in.
+    private var settle: TimeInterval { highRateActive ? 1.6 : 0.5 }
 
     private let core = DetectorCore()
     private let engine = AVAudioEngine()
     private let motion = CMMotionManager()
     private let motionQueue = OperationQueue()
+    private var highRate: HighRateMotion?
+    private var highRateActive = false
     private var timer: Timer?
     private var startUptime: TimeInterval = 0
     private var pendingSound: [DetectorCore.Event] = []
     private var pendingMotion: [DetectorCore.Event] = []
+    /// Last few seconds of raw motion (uptime, g off 1 g), for `nearG`.
+    private var recentMotion: [DetectorCore.Sample] = []
     /// Ignore motion until this uptime (our own haptic shakes the watch).
     private var muteMotionUntil: TimeInterval = 0
 
@@ -116,7 +134,8 @@ final class ShotDetector: ObservableObject {
     private func pushThresholds() {
         core.setThresholds(soundLinear: pow(10, soundThresholdDb / 20),
                            motionG: motionThresholdG,
-                           refractory: Self.refractory)
+                           soundRefractory: Self.soundRefractory,
+                           motionRefractory: Self.motionRefractory)
     }
 
     // MARK: Start / stop
@@ -139,9 +158,18 @@ final class ShotDetector: ObservableObject {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         try? AVAudioSession.sharedInstance().setActive(false)
-        motion.stopAccelerometerUpdates()
-        RuntimeKeeper.shared.release("shots")
+        stopMotion()
         resolve(flushAll: true)
+        recentMotion = []
+    }
+
+    private func stopMotion() {
+        motion.stopAccelerometerUpdates()
+        highRate?.stop()
+        highRate = nil
+        highRateActive = false
+        motionRateHz = 0
+        RuntimeKeeper.shared.release("shots")
     }
 
     func clear() {
@@ -159,7 +187,9 @@ final class ShotDetector: ObservableObject {
 
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .default)
+            // .measurement turns off the automatic gain and voice processing, so a bang
+            // reads the same every time instead of the gain pumping after each shot.
+            try session.setCategory(.record, mode: .measurement)
             try session.setActive(true)
             let input = engine.inputNode
             let format = input.outputFormat(forBus: 0)
@@ -179,28 +209,68 @@ final class ShotDetector: ObservableObject {
             return
         }
 
-        if motion.isAccelerometerAvailable {
-            motion.accelerometerUpdateInterval = 0.01
-            let core = self.core
-            motion.startAccelerometerUpdates(to: motionQueue) { data, _ in
-                guard let a = data?.acceleration, let ts = data?.timestamp else { return }
-                core.process(x: a.x, y: a.y, z: a.z, t: ts)
-            }
+        if HighRateMotion.isSupported {
+            startHighRate()
         } else {
-            error = "No accelerometer"
+            startLowRate()
         }
 
-        RuntimeKeeper.shared.acquire("shots")
         running = true
         timer = Timer.scheduledTimer(withTimeInterval: Self.tick, repeats: true) { _ in
             Task { @MainActor in self.onTick() }
         }
     }
 
+    /// 800 Hz through a workout session; falls back to 100 Hz if that can't start.
+    private func startHighRate() {
+        let hr = HighRateMotion()
+        let core = self.core
+        hr.onSample = { x, y, z, t in core.process(x: x, y: y, z: z, t: t) }
+        hr.onStarted = { rate in
+            Task { @MainActor in
+                guard self.running, self.highRate === hr else { return }
+                self.highRateActive = true
+                self.motionRateHz = rate
+            }
+        }
+        hr.onFailed = { message in
+            Task { @MainActor in
+                guard self.running, self.highRate === hr else { return }
+                hr.stop()
+                self.highRate = nil
+                self.highRateActive = false
+                self.error = message + " (using 100 Hz)"
+                self.startLowRate()
+            }
+        }
+        highRate = hr
+        hr.start()
+    }
+
+    private func startLowRate() {
+        guard motion.isAccelerometerAvailable else {
+            error = "No accelerometer"
+            return
+        }
+        motion.accelerometerUpdateInterval = 0.01
+        let core = self.core
+        motion.startAccelerometerUpdates(to: motionQueue) { data, _ in
+            guard let a = data?.acceleration, let ts = data?.timestamp else { return }
+            core.process(x: a.x, y: a.y, z: a.z, t: ts)
+        }
+        motionRateHz = 100
+        // A workout session keeps the app running on its own; this is only needed without one.
+        RuntimeKeeper.shared.acquire("shots")
+    }
+
     // MARK: Pairing
 
     private func onTick() {
         let snap = core.drain()
+        recentMotion += snap.samples
+        if let last = recentMotion.last?.t, let first = recentMotion.first?.t, last - first > 5 {
+            recentMotion.removeFirst(recentMotion.firstIndex { $0.t >= last - 4 } ?? 0)
+        }
         soundDb = snap.soundPeak > 0 ? max(20 * log10(snap.soundPeak), -90) : -90
         motionG = snap.motionPeak
         maxDb = max(maxDb, soundDb)
@@ -216,7 +286,7 @@ final class ShotDetector: ObservableObject {
     private func resolve(flushAll: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         let window = windowMs / 1000
-        let cutoff = flushAll ? .infinity : now - Self.settle
+        let cutoff = flushAll ? .infinity : now - settle
         var newEntries: [Entry] = []
 
         // Sound events old enough that any matching jolt has arrived.
@@ -226,10 +296,15 @@ final class ShotDetector: ObservableObject {
                abs(pendingMotion[i].t - s.t) <= window {
                 let m = pendingMotion.remove(at: i)
                 newEntries.append(Entry(t: s.t - startUptime, kind: .both, counted: true,
-                                        db: db(s.peak), g: m.peak, offsetMs: (m.t - s.t) * 1000))
+                                        db: db(s.peak), g: m.peak, offsetMs: (m.t - s.t) * 1000,
+                                        spanMs: s.spanMs))
             } else {
+                let near = recentMotion.lazy
+                    .filter { abs($0.t - s.t) <= Self.nearSpan }
+                    .map(\.g).max()
                 newEntries.append(Entry(t: s.t - startUptime, kind: .sound, counted: mode == .sound,
-                                        db: db(s.peak), g: nil, offsetMs: nil))
+                                        db: db(s.peak), g: nil, offsetMs: nil,
+                                        spanMs: s.spanMs, nearG: near))
             }
         }
         // Jolts with no bang close enough.
@@ -263,39 +338,51 @@ final class ShotDetector: ObservableObject {
 
 /// Runs on the audio and motion threads; everything inside is guarded by one lock.
 final class DetectorCore: @unchecked Sendable {
-    struct Event { var t: TimeInterval; var peak: Double }
+    struct Event {
+        var t: TimeInterval
+        var peak: Double
+        /// Sound only: ms over the threshold in the `spanWindow` after the trigger.
+        var spanMs: Double? = nil
+    }
+    struct Sample { var t: TimeInterval; var g: Double }
     struct Snapshot {
         var soundPeak: Double
         var motionPeak: Double
         var sound: [Event]
         var motion: [Event]
+        var samples: [Sample]
     }
 
     private let lock = NSLock()
     private var soundThr = 0.7
     private var motionThr = 2.5
-    private var refractory = 0.15
+    private var soundRefractory = 0.4
+    private var motionRefractory = 0.15
 
     private var soundPeak = 0.0
     private var motionPeak = 0.0
     private var sound: [Event] = []
     private var motion: [Event] = []
+    private var samples: [Sample] = []
     private var lastSoundT = -Double.infinity
     private var lastMotionT = -Double.infinity
     /// After a trigger, keep raising that event's peak for this long.
     private let peakSpan = 0.03
+    /// How long after a sound trigger its time over the threshold is counted.
+    private let spanWindow = 0.1
 
-    func setThresholds(soundLinear: Double, motionG: Double, refractory: Double) {
+    func setThresholds(soundLinear: Double, motionG: Double, soundRefractory: Double, motionRefractory: Double) {
         lock.lock(); defer { lock.unlock() }
         soundThr = soundLinear
         motionThr = motionG
-        self.refractory = refractory
+        self.soundRefractory = soundRefractory
+        self.motionRefractory = motionRefractory
     }
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
         soundPeak = 0; motionPeak = 0
-        sound = []; motion = []
+        sound = []; motion = []; samples = []
         lastSoundT = -.infinity; lastMotionT = -.infinity
     }
 
@@ -320,11 +407,13 @@ final class DetectorCore: @unchecked Sendable {
             let t = t0 + Double(i) / rate
             soundPeak = max(soundPeak, p)
             if p >= soundThr {
-                if t - lastSoundT >= refractory {
-                    sound.append(Event(t: t, peak: p))
+                let blockMs = Double(end - i) / rate * 1000
+                if t - lastSoundT >= soundRefractory {
+                    sound.append(Event(t: t, peak: p, spanMs: blockMs))
                     lastSoundT = t
-                } else if t - lastSoundT <= peakSpan, let last = sound.indices.last, sound[last].t == lastSoundT {
-                    sound[last].peak = max(sound[last].peak, p)
+                } else if let last = sound.indices.last, sound[last].t == lastSoundT {
+                    if t - lastSoundT <= peakSpan { sound[last].peak = max(sound[last].peak, p) }
+                    if t - lastSoundT <= spanWindow { sound[last].spanMs = (sound[last].spanMs ?? 0) + blockMs }
                 }
             }
             i = end
@@ -335,8 +424,9 @@ final class DetectorCore: @unchecked Sendable {
         let dev = abs((x * x + y * y + z * z).squareRoot() - 1)
         lock.lock(); defer { lock.unlock() }
         motionPeak = max(motionPeak, dev)
+        samples.append(Sample(t: t, g: dev))
         if dev >= motionThr {
-            if t - lastMotionT >= refractory {
+            if t - lastMotionT >= motionRefractory {
                 motion.append(Event(t: t, peak: dev))
                 lastMotionT = t
             } else if t - lastMotionT <= peakSpan, let last = motion.indices.last, motion[last].t == lastMotionT {
@@ -348,9 +438,9 @@ final class DetectorCore: @unchecked Sendable {
     /// Hands over everything since the last call and starts a fresh level window.
     func drain() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
-        let s = Snapshot(soundPeak: soundPeak, motionPeak: motionPeak, sound: sound, motion: motion)
+        let s = Snapshot(soundPeak: soundPeak, motionPeak: motionPeak, sound: sound, motion: motion, samples: samples)
         soundPeak = 0; motionPeak = 0
-        sound = []; motion = []
+        sound = []; motion = []; samples = []
         return s
     }
 }
