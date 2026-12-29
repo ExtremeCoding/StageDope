@@ -80,11 +80,13 @@ struct ShotTestView: View {
                         format: { String(format: "%.1f g", $0) })
                 StepRow(title: "Pair within", value: $det.windowMs, step: 10, range: 20...200,
                         format: { "\(Int($0)) ms" })
+                StepRow(title: "Lockout", value: $det.lockoutS, step: 0.5, range: 0...5,
+                        format: { String(format: "%.1f s", $0) })
                 Toggle("Tap on shot", isOn: $det.haptic)
             } header: {
                 Text("Settings")
             } footer: {
-                Text("A shot needs a sound over the Sound level and a jolt over the Motion level within the pair time. A shot from the next bay is loud but doesn't jolt your wrist, so it shows as \"sound only\". Use the max readings after a few shots to set the levels.\n\nLog: dB, then ms the sound stayed over the level. A sound with no jolt shows ~g, the biggest motion within 0.1 s of it: if your shots show ~1.5g, set Motion just under that.")
+                Text("A shot needs a sound over the Sound level and a jolt over the Motion level within the pair time. A shot from the next bay is loud but doesn't jolt your wrist, so it shows as \"sound only\". Use the max readings after a few shots to set the levels.\n\nLockout: after a shot nothing counts for this long, so the hit on steel and the echo don't add shots (they log as \"after\").\n\nLog: dB, then ms the sound stayed over the level. A sound with no jolt shows ~g, the biggest motion within 0.1 s of it: if your shots show ~1.5g, set Motion just under that.")
             }
         }
         .navigationTitle("Shot detect")
@@ -116,7 +118,8 @@ private struct LogRow: View {
 
     private var label: String {
         switch entry.kind {
-        case .both: return "SHOT"
+        case _ where entry.locked: return "after"
+        case .both: return entry.counted ? "SHOT" : "both"
         case .sound: return entry.counted ? "SHOT" : "sound"
         case .motion: return entry.counted ? "SHOT" : "motion"
         }

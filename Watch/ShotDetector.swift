@@ -40,7 +40,7 @@ final class ShotDetector: ObservableObject {
         let t: Double
         let kind: Kind
         /// Counts as a shot in the current mode.
-        let counted: Bool
+        var counted: Bool
         let db: Double?
         let g: Double?
         /// Motion time minus sound time, ms.
@@ -50,6 +50,8 @@ final class ShotDetector: ObservableObject {
         /// For a sound with no jolt: the biggest motion within ±`nearSpan` of it, so a
         /// threshold that is just too high shows up in the log.
         var nearG: Double? = nil
+        /// Would have counted, but came inside the lockout after a shot.
+        var locked = false
     }
 
     // MARK: Settings
@@ -61,6 +63,9 @@ final class ShotDetector: ObservableObject {
     /// How far apart the bang and the jolt may be and still pair up, ms.
     @Published var windowMs: Double { didSet { save() } }
     @Published var haptic: Bool { didSet { save() } }
+    /// After a counted shot, nothing else counts for this long (s): the bullet hitting
+    /// steel and the echo off the berm come back 0.5-2.5 s later and are just as loud.
+    @Published var lockoutS: Double { didSet { save() } }
 
     // MARK: State
     @Published private(set) var running = false
@@ -109,6 +114,8 @@ final class ShotDetector: ObservableObject {
     private var recentMotion: [DetectorCore.Sample] = []
     /// Ignore motion until this uptime (our own haptic shakes the watch).
     private var muteMotionUntil: TimeInterval = 0
+    /// Time (since Start) of the last counted shot, for the lockout.
+    private var lastCountedT = -Double.infinity
 
     private init() {
         let d = UserDefaults.standard
@@ -116,6 +123,7 @@ final class ShotDetector: ObservableObject {
         soundThresholdDb = d.object(forKey: "shot.db") as? Double ?? -3
         motionThresholdG = d.object(forKey: "shot.g") as? Double ?? 2.5
         windowMs = d.object(forKey: "shot.window") as? Double ?? 60
+        lockoutS = d.object(forKey: "shot.lockout") as? Double ?? 2.5
         haptic = d.object(forKey: "shot.haptic") as? Bool ?? true
         motionQueue.maxConcurrentOperationCount = 1
         motionQueue.qualityOfService = .userInteractive
@@ -127,6 +135,7 @@ final class ShotDetector: ObservableObject {
         d.set(soundThresholdDb, forKey: "shot.db")
         d.set(motionThresholdG, forKey: "shot.g")
         d.set(windowMs, forKey: "shot.window")
+        d.set(lockoutS, forKey: "shot.lockout")
         d.set(haptic, forKey: "shot.haptic")
         pushThresholds()
     }
@@ -176,6 +185,7 @@ final class ShotDetector: ObservableObject {
         log = []
         shots = 0; soundOnly = 0; motionOnly = 0
         maxDb = -90; maxG = 0
+        lastCountedT = -.infinity
         startUptime = ProcessInfo.processInfo.systemUptime
     }
 
@@ -317,9 +327,19 @@ final class ShotDetector: ObservableObject {
 
         guard !newEntries.isEmpty else { return }
         newEntries.sort { $0.t < $1.t }
+        // Anything inside the lockout after a counted shot is a hit or an echo: tag it,
+        // even if it wouldn't have counted anyway, so the log shows what it was.
+        for i in newEntries.indices {
+            if newEntries[i].t - lastCountedT < lockoutS {
+                newEntries[i].counted = false
+                newEntries[i].locked = true
+            } else if newEntries[i].counted {
+                lastCountedT = newEntries[i].t
+            }
+        }
         for e in newEntries {
             switch e.kind {
-            case .both: shots += 1
+            case .both: if e.counted { shots += 1 }
             case .sound: soundOnly += 1; if e.counted { shots += 1 }
             case .motion: motionOnly += 1; if e.counted { shots += 1 }
             }
