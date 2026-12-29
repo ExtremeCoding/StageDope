@@ -71,8 +71,10 @@ def ensure_bundle_id(identifier, name):
 
 
 def ensure_capabilities(bundle_pk, caps):
+    if not caps:
+        return
     have = {c["attributes"]["capabilityType"]
-            for c in call("GET", f"/bundleIds/{bundle_pk}/bundleIdCapabilities?limit=200")["data"]}
+            for c in call("GET", f"/bundleIds/{bundle_pk}/bundleIdCapabilities")["data"]}
     for cap in caps:
         if cap in have:
             continue
