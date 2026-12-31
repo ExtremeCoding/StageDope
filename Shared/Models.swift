@@ -111,6 +111,10 @@ struct DopeRow: Codable, Identifiable, Equatable {
 }
 
 struct RifleProfile: Codable, Equatable {
+    /// Which rifle in the phone's Rifles list this is (nil = typed into one match only).
+    var libraryID: UUID? = nil
+    /// Units its zero, dope table and range card are written in; a match that uses the rifle takes these.
+    var units: UnitSettings? = nil
     var name: String = ""
     var cartridge: String = ""
     var zero: Double = 100
@@ -148,6 +152,8 @@ struct Match: Codable, Identifiable, Equatable {
 struct SyncPayload: Codable, Equatable {
     var matches: [Match] = []
     var activeMatchID: UUID? = nil
+    /// The phone's saved rifles. Optional so older saved data still loads.
+    var rifles: [RifleProfile]? = nil
     var defaultTimer = TimerSettings()
     var updated: Date = Date()
 }

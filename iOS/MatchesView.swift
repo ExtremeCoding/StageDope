@@ -41,6 +41,18 @@ struct MatchesView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        RiflesView()
+                    } label: {
+                        LabeledContent {
+                            Text("\(store.rifles.count)")
+                        } label: {
+                            Label("Rifles", systemImage: "scope")
+                        }
+                    }
+                }
+
+                Section {
                     HStack {
                         Image(systemName: "applewatch")
                         Text(status)
@@ -82,6 +94,12 @@ struct MatchesView: View {
     private func addMatch() {
         var m = Match()
         m.stages = [Stage(number: 1, name: "", timer: store.payload.defaultTimer)]
+        // Start with the rifle of the match on the watch, else the first saved rifle.
+        let current = store.activeMatch?.rifle.libraryID.flatMap { store.rifle($0) }
+        if let r = current ?? store.rifles.first {
+            m.rifle = r
+            if let u = r.units { m.units = u }
+        }
         store.payload.matches.insert(m, at: 0)
         if store.payload.activeMatchID == nil { store.payload.activeMatchID = m.id }
     }
@@ -96,7 +114,9 @@ struct MatchesView: View {
             s.targets = s.targets.map { var t = $0; t.id = UUID(); return t }
             return s
         }
-        copy.rifle.dope = m.rifle.dope.map { var r = $0; r.id = UUID(); return r }
+        if m.rifle.libraryID == nil {   // a saved rifle stays shared; a this-match-only one is copied
+            copy.rifle.dope = m.rifle.dope.map { var r = $0; r.id = UUID(); return r }
+        }
         store.payload.matches.insert(copy, at: 0)
     }
 }

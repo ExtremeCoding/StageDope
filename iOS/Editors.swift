@@ -17,24 +17,52 @@ struct MatchEditor: View {
                     set: { if $0 { store.payload.activeMatchID = match.id } }))
             }
 
-            Section("Units") {
-                Picker("Angular", selection: $match.units.angular) {
-                    ForEach(AngularUnit.allCases) { Text($0.rawValue).tag($0) }
+            Section {
+                Picker("Rifle", selection: Binding<UUID?>(
+                    get: { savedRifle?.libraryID },
+                    set: { pick($0) })) {
+                    if savedRifle == nil {
+                        Text(match.rifle == RifleProfile() ? "None" : "\(rifleName(match.rifle)) (this match only)")
+                            .tag(UUID?.none)
+                    }
+                    ForEach(store.rifles, id: \.libraryID) { r in
+                        Text(rifleName(r)).tag(r.libraryID)
+                    }
                 }
-                Picker("Distance", selection: $match.units.distance) {
-                    ForEach(DistanceUnit.allCases) { Text($0.rawValue).tag($0) }
+                if let id = savedRifle?.libraryID {
+                    NavigationLink {
+                        SavedRifleEditor(id: id)
+                    } label: {
+                        LabeledContent("Rifle & Dope Table", value: match.rifle.cartridge)
+                    }
+                } else {
+                    NavigationLink {
+                        RifleEditor(rifle: $match.rifle, matchUnits: match.units)
+                    } label: {
+                        LabeledContent("Rifle & Dope Table",
+                                       value: match.rifle.name.isEmpty ? "\(match.rifle.dope.count) rows" : match.rifle.name)
+                    }
+                    if match.rifle != RifleProfile() {
+                        Button("Save to Rifles", systemImage: "square.and.arrow.down") { saveToRifles() }
+                    }
                 }
-                Picker("Wind speed", selection: $match.units.wind) {
-                    ForEach(WindSpeedUnit.allCases) { Text($0.rawValue).tag($0) }
+            } header: {
+                Text("Rifle")
+            } footer: {
+                if savedRifle != nil {
+                    Text("Edits to this rifle update every match that uses it. Units come from the rifle.")
+                } else if !store.rifles.isEmpty {
+                    Text("Pick one of your saved rifles, or keep a rifle for this match only.")
                 }
             }
 
-            Section {
-                NavigationLink {
-                    RifleEditor(rifle: $match.rifle, units: match.units)
-                } label: {
-                    LabeledContent("Rifle & Dope Table",
-                                   value: match.rifle.name.isEmpty ? "\(match.rifle.dope.count) rows" : match.rifle.name)
+            Section("Units") {
+                if savedRifle != nil {
+                    LabeledContent("Angular", value: match.units.angular.rawValue)
+                    LabeledContent("Distance", value: match.units.distance.rawValue)
+                    LabeledContent("Wind speed", value: match.units.wind.rawValue)
+                } else {
+                    UnitPickers(units: $match.units)
                 }
             }
 
@@ -73,6 +101,31 @@ struct MatchEditor: View {
         }
         .navigationTitle(match.name)
         .toolbar { EditButton() }
+    }
+
+    /// The saved rifle this match uses, if it still exists in the Rifles list.
+    private var savedRifle: RifleProfile? {
+        match.rifle.libraryID.flatMap { store.rifle($0) }
+    }
+
+    private func rifleName(_ r: RifleProfile) -> String {
+        r.name.isEmpty ? (r.cartridge.isEmpty ? "Unnamed rifle" : r.cartridge) : r.name
+    }
+
+    private func pick(_ id: UUID?) {
+        guard let id, let r = store.rifle(id) else { return }
+        match.rifle = r
+        if let u = r.units { match.units = u }
+    }
+
+    /// Turn this match's own rifle into a saved one (and link the match to it).
+    private func saveToRifles() {
+        var r = match.rifle
+        r.libraryID = UUID()
+        r.units = match.units
+        if r.name.isEmpty { r.name = "Rifle" }
+        match.rifle = r
+        store.saveRifle(r)
     }
 
     private func renumber() {
@@ -256,7 +309,13 @@ struct TargetEditor: View {
 
 struct RifleEditor: View {
     @Binding var rifle: RifleProfile
-    let units: UnitSettings
+    /// A match's units for a this-match-only rifle; nil = a saved rifle, whose own units are edited here.
+    var matchUnits: UnitSettings? = nil
+
+    private var units: UnitSettings { matchUnits ?? rifle.units ?? UnitSettings() }
+    private var unitsBinding: Binding<UnitSettings> {
+        Binding(get: { rifle.units ?? UnitSettings() }, set: { rifle.units = $0 })
+    }
 
     var body: some View {
         Form {
@@ -265,6 +324,16 @@ struct RifleEditor: View {
                 TextField("Cartridge / load", text: $rifle.cartridge)
                 NumberField("Zero (\(units.distance.rawValue))", value: $rifle.zero, decimals: false)
                 TextField("Notes", text: $rifle.notes, axis: .vertical)
+            }
+
+            if matchUnits == nil {
+                Section {
+                    UnitPickers(units: unitsBinding)
+                } header: {
+                    Text("Units")
+                } footer: {
+                    Text("The dope table and range card are in these units. A match that uses this rifle uses them too.")
+                }
             }
 
             Section {
@@ -322,7 +391,85 @@ struct RifleEditor: View {
                 Text("Typed dope table, shown as the watch range card when the ballistics calculator is off.")
             }
         }
-        .navigationTitle("Rifle")
+        .navigationTitle(rifle.name.isEmpty ? "Rifle" : rifle.name)
+    }
+}
+
+/// Edits a rifle in the Rifles list; every change is copied into the matches that use it.
+struct SavedRifleEditor: View {
+    @EnvironmentObject var store: DataStore
+    let id: UUID
+
+    var body: some View {
+        RifleEditor(rifle: Binding(
+            get: { store.rifle(id) ?? RifleProfile(libraryID: id) },
+            set: { r in if store.rifle(id) != nil { store.saveRifle(r) } }))
+    }
+}
+
+struct UnitPickers: View {
+    @Binding var units: UnitSettings
+
+    var body: some View {
+        Picker("Angular", selection: $units.angular) {
+            ForEach(AngularUnit.allCases) { Text($0.rawValue).tag($0) }
+        }
+        Picker("Distance", selection: $units.distance) {
+            ForEach(DistanceUnit.allCases) { Text($0.rawValue).tag($0) }
+        }
+        Picker("Wind speed", selection: $units.wind) {
+            ForEach(WindSpeedUnit.allCases) { Text($0.rawValue).tag($0) }
+        }
+    }
+}
+
+/// The Rifles list (from the main screen).
+struct RiflesView: View {
+    @EnvironmentObject var store: DataStore
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(store.rifles, id: \.libraryID) { r in
+                    if let id = r.libraryID {
+                        NavigationLink {
+                            SavedRifleEditor(id: id)
+                        } label: {
+                            RifleRow(rifle: r, matches: store.matchCount(using: id))
+                        }
+                    }
+                }
+                .onDelete { store.deleteRifles(at: $0) }
+                .onMove { store.moveRifles(from: $0, to: $1) }
+
+                Button {
+                    store.addRifle(units: store.rifles.last?.units ?? UnitSettings())
+                } label: {
+                    Label("Add Rifle", systemImage: "plus")
+                }
+            } footer: {
+                Text("Pick a rifle in each match. Changing a rifle here updates every match that uses it. Deleting one leaves a copy in those matches.")
+            }
+        }
+        .navigationTitle("Rifles")
+        .toolbar { EditButton() }
+    }
+}
+
+struct RifleRow: View {
+    let rifle: RifleProfile
+    let matches: Int
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(rifle.name.isEmpty ? "Unnamed rifle" : rifle.name).font(.headline)
+            Text([rifle.cartridge,
+                  rifle.ballistics != nil ? "calculator" : "\(rifle.dope.count) dope rows",
+                  matches == 1 ? "1 match" : "\(matches) matches"]
+                    .filter { !$0.isEmpty }.joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

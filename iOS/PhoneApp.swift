@@ -6,6 +6,7 @@ struct StageDopePhoneApp: App {
     private let debouncer = Debouncer(delay: 0.8)
 
     init() {
+        DataStore.shared.migrateRifles()   // first run with the Rifles list: collect rifles from matches
         SyncManager.shared.start()
         let d = debouncer
         DataStore.shared.onChange = { payload in
