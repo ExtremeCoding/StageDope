@@ -475,9 +475,37 @@ struct RifleRow: View {
 
 struct BallisticsEditor: View {
     @Binding var b: Ballistics
+    @State private var picking = false
+
+    private var picked: BulletSpec? { BulletLibrary.find(b.bulletName) }
 
     var body: some View {
-        Picker("Drag model", selection: $b.dragModel) {
+        Button {
+            picking = true
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(picked.map { "\($0.maker) \($0.name)" } ?? "Choose from bullet library")
+                        .foregroundStyle(picked == nil ? Color.accentColor : .primary)
+                    if let p = picked {
+                        Text(bulletNote(p)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "books.vertical").foregroundStyle(.secondary)
+            }
+        }
+        .sheet(isPresented: $picking) {
+            BulletPicker(current: picked, diameterHint: b.bulletDiameter) { apply($0) }
+        }
+
+        Picker("Drag model", selection: Binding(
+            get: { b.dragModel },
+            set: { m in
+                b.dragModel = m
+                // A library bullet: switch to the maker's BC for that model.
+                if let p = picked, let bc = p.bc(m) { b.bc = bc }
+            })) {
             ForEach(DragModel.allCases) { Text($0.rawValue).tag($0) }
         }
         .pickerStyle(.segmented)
@@ -489,6 +517,107 @@ struct BallisticsEditor: View {
         Toggle("Right-hand twist", isOn: $b.rightTwist)
         NumberField("Bullet length (in)", value: $b.bulletLength, decimals: true, places: 3)
         NumberField("Bullet diameter (in)", value: $b.bulletDiameter, decimals: true, places: 3)
+    }
+
+    /// Fill in everything the maker publishes. Muzzle velocity, sight height and twist are the rifle's.
+    private func apply(_ p: BulletSpec) {
+        b.bulletName = p.id
+        if p.g7 == nil { b.dragModel = .g1 }
+        b.bc = p.bc(b.dragModel) ?? p.g1
+        b.bulletWeight = p.weight
+        b.bulletDiameter = p.diameter
+        b.bulletLength = p.length ?? 0
+    }
+
+    private func bulletNote(_ p: BulletSpec) -> String {
+        var s = ["G1 \(String(format: "%.3f", p.g1))"]
+        if let g7 = p.g7 { s.append("G7 \(String(format: "%.3f", g7))") }
+        s.append(p.length.map { String(format: "%.3f\" long", $0) } ?? "length not published")
+        if let t = p.minTwist { s.append("min twist \(t)") }
+        return s.joined(separator: " · ")
+    }
+}
+
+/// Searchable list of library bullets, grouped by caliber.
+struct BulletPicker: View {
+    let current: BulletSpec?
+    let diameterHint: Double
+    let onPick: (BulletSpec) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var maker = "All"
+
+    private var makers: [String] { ["All"] + Array(Set(BulletLibrary.all.map(\.maker))).sorted() }
+
+    private func matches(_ s: BulletSpec) -> Bool {
+        if maker != "All" && s.maker != maker { return false }
+        let words = search.lowercased().split(separator: " ")
+        let text = "\(s.maker) \(s.name) \(s.caliber) \(Fmt.trim(s.weight))gr".lowercased()
+        return words.allSatisfy { text.contains($0) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Picker("Maker", selection: $maker) {
+                    ForEach(makers, id: \.self) { Text($0).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+
+                ForEach(orderedDiameters, id: \.self) { d in
+                    let rows = BulletLibrary.all.filter { $0.diameter == d && matches($0) }
+                        .sorted { ($0.weight, $0.maker, $0.name) < ($1.weight, $1.maker, $1.name) }
+                    if !rows.isEmpty {
+                        Section(rows[0].caliber) {
+                            ForEach(rows) { s in
+                                Button {
+                                    onPick(s)
+                                    dismiss()
+                                } label: {
+                                    BulletRow(spec: s, selected: s == current)
+                                }
+                                .foregroundStyle(.primary)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $search, prompt: "6.5 140, LRHT, ELD…")
+            .navigationTitle("Bullets")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Cancel") { dismiss() } }
+        }
+    }
+
+    /// The rifle's current caliber first, then the rest in order.
+    private var orderedDiameters: [Double] {
+        let all = BulletLibrary.diameters
+        guard let near = all.min(by: { abs($0 - diameterHint) < abs($1 - diameterHint) }),
+              abs(near - diameterHint) < 0.004 else { return all }
+        return [near] + all.filter { $0 != near }
+    }
+}
+
+struct BulletRow: View {
+    let spec: BulletSpec
+    let selected: Bool
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(spec.maker) \(spec.name)")
+                Text([String(format: "G1 %.3f", spec.g1),
+                      spec.g7.map { String(format: "G7 %.3f", $0) },
+                      spec.length.map { String(format: "%.3f\"", $0) },
+                      spec.minTwist.map { "twist \($0)" }]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if selected { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+        }
     }
 }
 

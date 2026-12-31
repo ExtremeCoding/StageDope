@@ -24,6 +24,8 @@ struct Ballistics: Codable, Equatable {
     /// Bullet length and diameter, inches (for spin drift; both needed).
     var bulletLength: Double = 0
     var bulletDiameter: Double = 0.308
+    /// The bullet picked from the phone's library (BulletSpec.id), if any.
+    var bulletName: String? = nil
 }
 
 /// Air at the firing point. Pressure is STATION pressure (what the barometer reads
