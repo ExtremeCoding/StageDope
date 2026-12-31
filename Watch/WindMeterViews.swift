@@ -131,6 +131,12 @@ struct WindMeterPage: View {
                         }
                         .font(.system(size: 12))
                     }
+                    ForEach(calypso.otherRaw.sorted(by: { $0.key < $1.key }), id: \.key) { item in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(item.key).font(.system(size: 9, design: .monospaced)).foregroundStyle(Theme.label)
+                            Text(item.value).font(.system(size: 11, design: .monospaced))
+                        }
+                    }
                     ForEach(calypso.gatt, id: \.self) { g in
                         Text(g).font(.system(size: 9, design: .monospaced))
                     }

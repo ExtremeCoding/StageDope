@@ -81,6 +81,8 @@ final class CalypsoManager: NSObject, ObservableObject {
     @Published private(set) var rawCount = 0
     @Published private(set) var gatt: [String] = []
     @Published private(set) var info: [String: String] = [:]
+    /// Last packet from every other notifying characteristic, keyed by its UUID (for decoding a meter that doesn't use 0x2A39).
+    @Published private(set) var otherRaw: [String: String] = [:]
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
@@ -221,7 +223,8 @@ final class CalypsoManager: NSObject, ObservableObject {
 
     static func looksLikeCalypso(_ name: String?) -> Bool {
         guard let n = name?.uppercased() else { return false }
-        return n.contains("ULTRASONIC") || n.contains("CALYPSO")
+        // The AB edition advertises as "WDOT-xxxxxx".
+        return n.contains("ULTRASONIC") || n.contains("CALYPSO") || n.hasPrefix("WDOT")
     }
 
     // MARK: Readings
@@ -296,6 +299,7 @@ extension CalypsoManager: CBCentralManagerDelegate {
             deviceName = peripheral.name ?? deviceName
             central.stopScan()
             status = .waiting
+            otherRaw = [:]
             gatt = []
             peripheral.discoverServices(nil)
         }
@@ -346,6 +350,9 @@ extension CalypsoManager: CBPeripheralDelegate {
                 if Self.infoUUIDs[c.uuid] != nil, c.properties.contains(.read) {
                     peripheral.readValue(for: c)
                 }
+                if c.uuid != Self.dataUUID, c.properties.contains(.notify) || c.properties.contains(.indicate) {
+                    peripheral.setNotifyValue(true, for: c)   // logged in otherRaw
+                }
                 if c.uuid == Self.dataUUID {
                     dataChar = c
                     if c.properties.contains(.notify) || c.properties.contains(.indicate) {
@@ -374,6 +381,8 @@ extension CalypsoManager: CBPeripheralDelegate {
             } else if let label = Self.infoUUIDs[characteristic.uuid] {
                 info[label] = String(decoding: data, as: UTF8.self)
                     .trimmingCharacters(in: .controlCharacters.union(.whitespaces))
+            } else {
+                otherRaw[characteristic.uuid.uuidString] = [UInt8](data).map { String(format: "%02X", $0) }.joined(separator: " ")
             }
         }
     }
