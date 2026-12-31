@@ -3,6 +3,7 @@ import SwiftUI
 /// Row on the Environment page: meter status at a glance; tap for settings.
 struct WindMeterRow: View {
     @ObservedObject var calypso = CalypsoManager.shared
+    @ObservedObject var store = DataStore.shared
 
     var body: some View {
         HStack {
@@ -18,7 +19,9 @@ struct WindMeterRow: View {
     private var summary: String {
         guard calypso.enabled else { return "Off" }
         if calypso.status == .live, let r = calypso.reading {
-            return calypso.isFresh ? String(format: "%.1f m/s %03.0f°", r.speedMps, r.directionDeg) : "No data"
+            let unit = store.activeMatch?.units.wind ?? .mph
+            let k = unit == .mph ? 2.236936 : 1
+            return calypso.isFresh ? String(format: "%.1f %@ %03.0f°", r.speedMps * k, unit.rawValue, r.directionDeg) : "No data"
         }
         return calypso.status.label
     }
@@ -66,14 +69,16 @@ struct WindMeterPage: View {
                     if let r = calypso.reading {
                         let unit = store.activeMatch?.units.wind ?? .mph
                         let w = calypso.wind(unit: unit)
+                        let k = unit == .mph ? 2.236936 : 1
                         HStack {
-                            WindDial(wind: WindCall(speed: max(r.speedMps, 0.1), clock: w?.clock ?? 12,
+                            WindDial(wind: WindCall(speed: max(r.speedMps * k, 0.1), clock: w?.clock ?? 12,
                                                     degrees: w?.degrees ?? r.directionDeg),
                                      unit: unit, size: 50)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(String(format: "%.1f m/s · %.1f mph", r.speedMps, r.speedMps * 2.236936))
+                                Text(String(format: "%.1f %@", r.speedMps * k, unit.rawValue))
+                                    .font(.system(size: 15, weight: .semibold).monospacedDigit())
                                 Text(String(format: "from %.0f° · gust %.1f", w?.degrees ?? r.directionDeg,
-                                            r.gustMps * (unit == .mph ? 2.236936 : 1)))
+                                            r.gustMps * k))
                                     .foregroundStyle(Theme.label)
                                 Text(calypso.isFresh ? "updated now" : "\(Int(calypso.age ?? 0))s old")
                                     .foregroundStyle(calypso.isFresh ? Theme.auto : Theme.wind)
