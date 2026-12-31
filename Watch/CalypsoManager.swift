@@ -13,6 +13,19 @@ import Combine
 /// No setup writes are needed. The meter takes one connection at a time, so close
 /// Anemotracker or the AB app on the phone, or the watch can't get in.
 ///
+/// The AB edition (advertises as "WDOT-xxxxxx", firmware 001.024) speaks a different, ASCII
+/// protocol over the Microchip transparent-UART service 49535343-FE7D-…: commands are written
+/// to FFF1 and lines come back on FFF2, split into 20-byte notifies. Decoded from an HCI snoop
+/// of AB Quantum on Android (2026-12-31):
+///   line      ":<CMD>,<fields>,<CK>\r"   CK = hex of 0xB0 XOR every byte after ':' through the last ','
+///   app → meter  :DU,475431312   (sent first, purpose unknown, copied as is)
+///                :DD             → :VR,001.024, Dec  9 2026   (firmware)
+///                :CC,6           → :CC,6,0,----
+///                :BA             → :BA,100   (battery %), the app sends this every 5 s as a keepalive
+///                :GB             on disconnect
+///   meter → app  :WU,2,<speed>,<max30s>,<dir>   once a second; 2 = mph (matched the AB display),
+///                speed live, max30s = highest speed over the last ~30 s, dir = degrees from the mark.
+///
 /// Point the mark on the meter's base at the target: the direction is then already
 /// relative to the line of fire (90° = from the right = 3 o'clock).
 @MainActor
@@ -53,6 +66,9 @@ final class CalypsoManager: NSObject, ObservableObject {
     }
 
     static let dataUUID = CBUUID(string: "2A39")
+    /// AB edition: UART write (app → meter) and notify (meter → app).
+    static let abTxUUID = CBUUID(string: "FFF1")
+    static let abRxUUID = CBUUID(string: "FFF2")
     private static let infoUUIDs: [CBUUID: String] = [
         CBUUID(string: "2A29"): "Maker", CBUUID(string: "2A24"): "Model",
         CBUUID(string: "2A26"): "Firmware", CBUUID(string: "2A25"): "Serial",
@@ -93,6 +109,14 @@ final class CalypsoManager: NSObject, ObservableObject {
     private var pollTimer: Timer?
     private var dataChar: CBCharacteristic?
     private var heartbeat: Timer?
+    // AB edition (ASCII over UART)
+    private var abTx: CBCharacteristic?
+    private var abLine = Data()
+    private var abKeepalive: Timer?
+    private var abLastWU: Date?
+    private var abBattery: Int?
+    /// The meter's firmware, from :VR.
+    @Published private(set) var abFirmware: String?
 
     private override init() {
         let d = UserDefaults.standard
@@ -196,6 +220,8 @@ final class CalypsoManager: NSObject, ObservableObject {
         pollTimer?.invalidate()
         pollTimer = nil
         central?.stopScan()
+        abSend("GB")   // tell the meter we're leaving, as the AB app does
+        abStop()
         if let p = peripheral { central?.cancelPeripheralConnection(p) }
         peripheral = nil
         dataChar = nil
@@ -238,7 +264,11 @@ final class CalypsoManager: NSObject, ObservableObject {
         let dir = Double(UInt16(b[2]) | UInt16(b[3]) << 8)
         guard speed < 80, dir < 360 else { return }   // junk guard
         let battery = b.count >= 5 ? min(Int(b[4]) * 10, 100) : nil
+        record(speedMps: speed, dir: dir, battery: battery)
+    }
 
+    /// Add one reading to the averaging window and publish the result.
+    private func record(speedMps speed: Double, dir: Double, battery: Int?) {
         let now = Date()
         samples.append((now, speed, dir))
         samples.removeAll { now.timeIntervalSince($0.t) > max(window, 1) }
@@ -255,8 +285,108 @@ final class CalypsoManager: NSObject, ObservableObject {
         if meanDir < 0 { meanDir += 360 }
         reading = Reading(speedMps: mean, directionDeg: meanDir,
                           gustMps: samples.map { $0.speed }.max() ?? mean,
-                          battery: battery, updated: now)
+                          battery: battery ?? abBattery ?? reading?.battery, updated: now)
         status = .live
+    }
+
+    // MARK: AB edition (ASCII over UART)
+
+    /// 0xB0 XOR every byte after ':' up to and including the last ','.
+    static func abChecksum<S: Sequence>(_ body: S) -> UInt8 where S.Element == UInt8 {
+        body.reduce(0xB0) { $0 ^ $1 }
+    }
+
+    /// Send ":<cmd>,<CK>\r" (or ":GB\r", which the app sends without a checksum).
+    private func abSend(_ cmd: String) {
+        guard let p = peripheral, p.state == .connected, let c = abTx else { return }
+        let line: String
+        if cmd == "GB" {
+            line = ":GB\r"
+        } else {
+            let body = cmd + ","
+            line = ":" + body + String(format: "%02X", Self.abChecksum(Array(body.utf8))) + "\r"
+        }
+        let type: CBCharacteristicWriteType = c.properties.contains(.write) ? .withResponse : .withoutResponse
+        p.writeValue(Data(line.utf8), for: c, type: type)
+    }
+
+    /// The AB app's start-up sequence, then a battery query every 5 s (keeps the stream alive).
+    private func abStart() {
+        abStop()
+        abLine = Data()
+        abLastWU = nil
+        abSend("DU,475431312")
+        Task { @MainActor [weak self] in
+            for cmd in ["DD", "CC,6", "BA"] {
+                try? await Task.sleep(for: .milliseconds(600))
+                self?.abSend(cmd)
+            }
+        }
+        abKeepalive = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.abSend("BA")
+                // The app repeated the hello when the meter was slow to start; do the same.
+                if (self.abLastWU.map { Date().timeIntervalSince($0) } ?? .infinity) > 6 {
+                    self.abSend("DU,475431312")
+                }
+            }
+        }
+    }
+
+    private func abStop() {
+        abKeepalive?.invalidate()
+        abKeepalive = nil
+    }
+
+    /// Collect notify chunks into lines ending in CR.
+    private func abReceive(_ data: Data) {
+        abLine.append(data)
+        while let cr = abLine.firstIndex(where: { $0 == 0x0D || $0 == 0x0A }) {
+            let line = abLine[abLine.startIndex..<cr]
+            abLine.removeSubrange(abLine.startIndex...cr)
+            if !line.isEmpty { abLineIn([UInt8](line)) }
+        }
+        if abLine.count > 256 { abLine.removeAll() }   // no CR in sight: junk
+    }
+
+    private func abLineIn(_ b: [UInt8]) {
+        let text = String(decoding: b, as: UTF8.self)
+        lastRaw = text
+        rawCount += 1
+        guard b.first == UInt8(ascii: ":"), let lastComma = b.lastIndex(of: UInt8(ascii: ",")) else { return }
+        let ck = String(decoding: b[(lastComma + 1)...], as: UTF8.self)
+        guard let want = UInt8(ck, radix: 16), Self.abChecksum(b[1...lastComma]) == want else {
+            lastRaw = text + "  (bad checksum)"
+            return
+        }
+        let f = String(decoding: b[1..<lastComma], as: UTF8.self)
+            .split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+        switch f.first {
+        case "WU":
+            guard f.count >= 5, let speed = Double(f[2]), let dir = Double(f[4]) else { return }
+            // 2 = mph (seen and checked against the AB display). Other codes are guesses.
+            let toMps: Double
+            switch f[1] {
+            case "0": toMps = 1            // m/s
+            case "1": toMps = 1 / 3.6      // km/h
+            case "3": toMps = 0.514444     // knots
+            default: toMps = 0.44704       // mph
+            }
+            guard speed >= 0, speed < 200, dir >= 0, dir <= 360 else { return }
+            abLastWU = Date()
+            record(speedMps: speed * toMps, dir: dir.truncatingRemainder(dividingBy: 360), battery: nil)
+        case "BA":
+            if f.count >= 2, let pct = Int(f[1]) {
+                abBattery = min(pct, 100)
+                if var r = reading { r.battery = abBattery; reading = r }
+            }
+        case "VR":
+            abFirmware = f.dropFirst().joined(separator: ",")
+            info["Firmware"] = abFirmware
+        default:
+            break
+        }
     }
 }
 
@@ -301,6 +431,8 @@ extension CalypsoManager: CBCentralManagerDelegate {
             status = .waiting
             otherRaw = [:]
             gatt = []
+            abTx = nil
+            abStop()
             peripheral.discoverServices(nil)
         }
     }
@@ -319,6 +451,8 @@ extension CalypsoManager: CBCentralManagerDelegate {
             pollTimer?.invalidate()
             pollTimer = nil
             dataChar = nil
+            abTx = nil
+            abStop()
             samples = []
             RuntimeKeeper.shared.release("calypso")
             guard enabled, self.peripheral?.identifier == peripheral.identifier else { return }
@@ -347,6 +481,7 @@ extension CalypsoManager: CBPeripheralDelegate {
                 if c.properties.contains(.notify) || c.properties.contains(.indicate) { props.append("N") }
                 gatt.append("\(service.uuid.uuidString) / \(c.uuid.uuidString) \(props.joined())")
 
+                if c.uuid == Self.abTxUUID { abTx = c }
                 if Self.infoUUIDs[c.uuid] != nil, c.properties.contains(.read) {
                     peripheral.readValue(for: c)
                 }
@@ -372,12 +507,24 @@ extension CalypsoManager: CBPeripheralDelegate {
         }
     }
 
+    nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                                error: Error?) {
+        MainActor.assumeIsolated {
+            // AB edition: once FFF2 is subscribed, run the app's hello so the meter starts streaming.
+            if characteristic.uuid == Self.abRxUUID, characteristic.isNotifying, error == nil {
+                abStart()
+            }
+        }
+    }
+
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic,
                                 error: Error?) {
         MainActor.assumeIsolated {
             guard error == nil, let data = characteristic.value else { return }
             if characteristic.uuid == Self.dataUUID {
                 handle(data)
+            } else if characteristic.uuid == Self.abRxUUID {
+                abReceive(data)
             } else if let label = Self.infoUUIDs[characteristic.uuid] {
                 info[label] = String(decoding: data, as: UTF8.self)
                     .trimmingCharacters(in: .controlCharacters.union(.whitespaces))
